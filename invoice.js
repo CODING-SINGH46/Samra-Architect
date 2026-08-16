@@ -8,7 +8,7 @@ const maxAttempts = 100; // Try for up to 10 seconds (100 * 100ms)
 function initializeDownloadFunction() {
   if (downloadInvoiceInitialized) {
     return;
-  }
+  } jhhgjhgjhgjhgjhgj 
   
   initAttempts++;
   

@@ -89,12 +89,21 @@
   <nav class="navbar">
     <div class="nav-container">
       <div class="logo">
+        <img src="assets/logo.jpeg" alt="Samra Architect Logo" class="logoimg">
         <h2>Samra Architect</h2>
       </div>
       <ul class="nav-menu">
         <li><a href="index.html">Home</a></li>
-        <li><a href="book.html">Book Another</a></li>
+        <li><a href="index.html#about">About</a></li>
+        <li><a href="index.html#services">Services</a></li>
+        <li><a href="index.html#portfolio">Portfolio</a></li>
+        <li><a href="price.html">Pricing</a></li>
+        <li><a href="index.html#contact">Contact</a></li>
+        <li><a href="book.html" class="nav-btn">Book Another</a></li>
       </ul>
+      <div class="hamburger" onclick="toggleMenu()">
+        <i class="fas fa-bars"></i>
+      </div>
     </div>
   </nav>
 
@@ -333,7 +342,7 @@
       const utrNumber = document.getElementById('utrNumber').textContent;
       
       // WhatsApp number to share with
-      const whatsappNumber = "916312544444"; // Remove + and spaces
+      const whatsappNumber = "916375626274"; // Remove + and spaces
       
       const text = `✅ Payment Confirmed - Samra Architect\n\n` +
                   `📋 Invoice: ${invoiceId}\n` +
