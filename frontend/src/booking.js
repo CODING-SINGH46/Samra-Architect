@@ -1,0 +1,165 @@
+const form = document.getElementById("bookingForm");
+const categorySelect = document.getElementById("category");
+const serviceSelect = document.getElementById("service");
+const planGroup = document.getElementById("planGroup");
+const areaGroup = document.getElementById("sqftGroup");
+const areaInput = document.getElementById("sqft");
+const priceSummary = document.getElementById("priceSummary");
+const serviceName = document.getElementById("serviceName");
+const servicePrice = document.getElementById("servicePrice");
+const errorMessage = document.getElementById("bookingError");
+const submitButton = document.getElementById("bookingSubmit");
+const currency = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  maximumFractionDigits: 2
+});
+
+let services = [];
+let createBooking;
+let auth;
+let signInAnonymously;
+
+function showError(message) {
+  errorMessage.textContent = message;
+  errorMessage.hidden = false;
+}
+
+function resetSelection() {
+  serviceSelect.replaceChildren(new Option("Choose plan...", ""));
+  serviceSelect.disabled = true;
+  planGroup.style.display = "none";
+  areaGroup.style.display = "none";
+  areaInput.required = false;
+  areaInput.value = "";
+  priceSummary.style.display = "none";
+}
+
+function updateEstimate() {
+  const service = services.find((item) => item.id === serviceSelect.value);
+  if (!service) {
+    priceSummary.style.display = "none";
+    return;
+  }
+
+  const perSquareFoot = service.priceType === "perSqft";
+  const area = Number(areaInput.value);
+  const hasArea = Number.isInteger(area) && area > 0;
+  serviceName.textContent = perSquareFoot && hasArea
+    ? `${service.name} (${area.toLocaleString("en-IN")} sq.ft)`
+    : service.name;
+  servicePrice.textContent = perSquareFoot
+    ? hasArea
+      ? currency.format(service.price * area)
+      : `${currency.format(service.price)} per sq.ft`
+    : currency.format(service.price);
+  priceSummary.style.display = "block";
+}
+
+function populateServices() {
+  const category = categorySelect.value;
+  resetSelection();
+  if (!category) return;
+
+  const matchingServices = services.filter((service) => service.category === category);
+  for (const service of matchingServices) {
+    serviceSelect.add(new Option(
+      `${service.name} — ${currency.format(service.price)}${service.priceType === "perSqft" ? " per sq.ft" : ""}`,
+      service.id
+    ));
+  }
+  serviceSelect.disabled = matchingServices.length === 0;
+  planGroup.style.display = "block";
+  if (matchingServices.length === 0) {
+    showError("There are currently no services available in this category.");
+  }
+}
+
+async function initializeBooking() {
+  try {
+    const [{ auth: firebaseAuth, functions }, { signInAnonymously: anonymousSignIn }, { httpsCallable }] = await Promise.all([
+      import("./firebase.js"),
+      import("firebase/auth"),
+      import("firebase/functions")
+    ]);
+    auth = firebaseAuth;
+    signInAnonymously = anonymousSignIn;
+    const getPublicSiteData = httpsCallable(functions, "getPublicSiteData");
+    createBooking = httpsCallable(functions, "createBooking");
+    const response = await getPublicSiteData();
+    services = response.data.services;
+
+    if (!Array.isArray(services) || services.length === 0) {
+      showError("Online booking is temporarily unavailable. Please contact us directly.");
+    }
+
+    populateServices();
+  } catch (error) {
+    console.error("Could not load booking services.", error);
+    showError("Could not load current services. Please refresh the page or contact us.");
+    submitButton.disabled = true;
+  }
+}
+
+categorySelect.addEventListener("change", () => {
+  errorMessage.hidden = true;
+  populateServices();
+});
+
+serviceSelect.addEventListener("change", () => {
+  const service = services.find((item) => item.id === serviceSelect.value);
+  const perSquareFoot = service?.priceType === "perSqft";
+  areaGroup.style.display = perSquareFoot ? "block" : "none";
+  areaInput.required = perSquareFoot;
+  if (!perSquareFoot) areaInput.value = "";
+  updateEstimate();
+});
+
+areaInput.addEventListener("input", updateEstimate);
+
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  errorMessage.hidden = true;
+
+  const selectedService = services.find((item) => item.id === serviceSelect.value);
+  if (!selectedService) {
+    showError("Select an available service before continuing.");
+    return;
+  }
+
+  submitButton.disabled = true;
+  try {
+    if (!auth.currentUser) {
+      await signInAnonymously(auth);
+    }
+
+    const payload = {
+      name: document.getElementById("name").value.trim(),
+      email: document.getElementById("email").value.trim(),
+      phone: document.getElementById("phone").value.trim(),
+      projectLocation: document.getElementById("address").value.trim(),
+      serviceId: selectedService.id,
+      termsAccepted: document.getElementById("terms").checked
+    };
+    if (selectedService.priceType === "perSqft") {
+      payload.areaSqFt = Number(areaInput.value);
+    }
+
+    const response = await createBooking(payload);
+    const next = new URL("payment.html", window.location.href);
+    next.searchParams.set("bookingId", response.data.bookingId);
+    window.location.assign(next);
+  } catch (error) {
+    console.error("Booking creation failed.", error);
+    if (error.code === "functions/failed-precondition") {
+      showError(error.message || "This service is unavailable. Please refresh and try again.");
+    } else if (error.code === "functions/invalid-argument") {
+      showError(error.message || "Check your details and try again.");
+    } else {
+      showError("We couldn't create your booking. Please check your connection and try again.");
+    }
+    submitButton.disabled = false;
+  }
+});
+
+initializeBooking();

@@ -25,7 +25,7 @@
     <div class="nav-container">
       <div class="logo">
         <img src="assets/logo.jpeg" alt="Samra Architect Logo" class="logoimg">
-        <h2>Samra Architect</h2>
+        <h2 data-site-name>Samra Architect</h2>
       </div>
       <ul class="nav-menu">
         <li><a href="#home">Home</a></li>
@@ -87,6 +87,10 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <section class="section admin-managed-content" id="managed-content" hidden>
+    <div class="container" id="managed-content-items"></div>
   </section>
 
   <!-- Services Section -->
@@ -203,7 +207,7 @@
   <footer>
     <div class="footer-container">
       <div class="footer-col">
-        <h3>Samra Architect</h3>
+        <h3 data-site-name>Samra Architect</h3>
         <p>Designing innovative spaces since 2020. Excellence in every detail.</p>
       </div>
       <div id="contact" class="footer-col">
@@ -211,17 +215,17 @@
 
         <p class="contact-item">
           <i class="fas fa-map-marker-alt"></i>
-          <span>Tehsil Road, Sri Vijaynagar, Rajasthan,India Pin Code 335703</span>
+          <span data-site-setting="address">Tehsil Road, Sri Vijaynagar, Rajasthan,India Pin Code 335703</span>
         </p>
 
         <p class="contact-item">
           <i class="fas fa-phone"></i>
-          <a href="tel:+916375626274">+91 6375 62 62 74</a>
+          <a data-site-setting="contactPhone" href="tel:+916375626274">+91 6375 62 62 74</a>
         </p>
 
         <p class="contact-item">
           <i class="fas fa-envelope"></i>
-          <a href="mailto:architectsamra@gmail.com">
+          <a data-site-setting="contactEmail" href="mailto:architectsamra@gmail.com">
             architectsamra@gmail.com
           </a>
         </p>
@@ -249,6 +253,7 @@
   </footer>
 
   <script src="script.js"></script>
+  <script type="module" src="src/public-site.js"></script>
 </body>
 
 </html>

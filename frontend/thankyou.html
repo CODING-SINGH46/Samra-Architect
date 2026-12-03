@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Booking Status | Samra Architect</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+</head>
+<body>
+  <nav class="navbar">
+    <div class="nav-container">
+      <div class="logo">
+        <img src="assets/logo.jpeg" alt="Samra Architect Logo" class="logoimg">
+        <h2>Samra Architect</h2>
+      </div>
+      <ul class="nav-menu">
+        <li><a href="index.html">Home</a></li>
+        <li><a href="index.html#about">About</a></li>
+        <li><a href="index.html#services">Services</a></li>
+        <li><a href="index.html#portfolio">Portfolio</a></li>
+        <li><a href="price.html">Pricing</a></li>
+        <li><a href="index.html#contact">Contact</a></li>
+        <li><a href="book.html" class="nav-btn">Book Another</a></li>
+      </ul>
+      <div class="hamburger" onclick="toggleMenu()">
+        <i class="fas fa-bars"></i>
+      </div>
+    </div>
+  </nav>
+
+  <section class="section">
+    <div class="container">
+      <div class="thankyou-container">
+        <div class="success-icon"><i class="fa-solid fa-clipboard-check"></i></div>
+        <h1 class="fade-in">Booking Status</h1>
+        <p id="confirmationStatus" class="subtitle" role="status" aria-live="polite">Loading your booking…</p>
+
+        <div class="confirmation-details">
+          <div class="detail-card">
+            <h3><i class="fas fa-receipt"></i> Booking Details</h3>
+            <div class="detail-item"><span>Booking ID:</span><span id="bookingId">—</span></div>
+            <div class="detail-item"><span>Service:</span><span id="serviceName">—</span></div>
+            <div class="detail-item"><span>Quoted amount:</span><span id="quoteAmount">—</span></div>
+            <div class="detail-item"><span>Booking status:</span><span id="bookingStatus">—</span></div>
+            <div class="detail-item"><span>Payment status:</span><span id="paymentStatus">—</span></div>
+            <div class="detail-item"><span>UTR/reference:</span><span id="utrNumber">—</span></div>
+            <div class="detail-item"><span>Payment time:</span><span id="paymentTime">—</span></div>
+          </div>
+          <div class="detail-card">
+            <h3><i class="fas fa-user"></i> Customer Details</h3>
+            <div class="detail-item"><span>Name:</span><span id="customerName">—</span></div>
+            <div class="detail-item"><span>Email:</span><span id="customerEmail">—</span></div>
+            <div class="detail-item"><span>Phone:</span><span id="customerPhone">—</span></div>
+            <div class="detail-item"><span>Project location:</span><span id="projectLocation">—</span></div>
+          </div>
+        </div>
+
+        <p id="invoice-availability" class="subtitle" hidden></p>
+        <a id="invoice-link" class="btn btn-primary" href="#" hidden>
+          <i class="fas fa-file-invoice"></i> View issued invoice
+        </a>
+        <p id="confirmationError" class="form-help" role="alert" hidden></p>
+        <div class="action-buttons">
+          <a href="index.html" class="btn"><i class="fas fa-home"></i> Back to Home</a>
+          <a href="book.html" class="btn btn-primary"><i class="fas fa-calendar-plus"></i> Book Another Service</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="footer-bottom">
+      <p>© 2026 Samra Architect. All rights reserved.</p>
+      <p>Support: +91 6375626274</p>
+    </div>
+  </footer>
+
+  <script type="module" src="src/confirmation.js"></script>
+</body>
+</html>

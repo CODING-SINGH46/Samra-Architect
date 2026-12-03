@@ -1,0 +1,11 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All reads and writes go through validated callable functions. Admin SDK access
+    // bypasses these client rules; public content is exposed through a field allowlist.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

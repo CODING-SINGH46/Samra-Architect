@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Invoice | Samra Architect</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    .invoice-page .invoice-container { max-width: 900px; margin: 0 auto; }
+    .invoice-card { padding: clamp(1.25rem, 4vw, 3rem); background: #fff; border-radius: 12px; box-shadow: 0 5px 20px rgba(0,0,0,.1); }
+    .invoice-heading, .invoice-total, .invoice-row { display: flex; justify-content: space-between; gap: 1rem; }
+    .invoice-heading { align-items: flex-start; margin-bottom: 2rem; }
+    .invoice-heading h1 { margin-bottom: .35rem; }
+    .invoice-number { font-weight: 700; overflow-wrap: anywhere; }
+    .invoice-status { padding: .5rem .85rem; border-radius: 20px; background: #e8f5e9; color: #155724; font-weight: 700; white-space: nowrap; }
+    .invoice-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1.5rem; margin-bottom: 2rem; }
+    .invoice-meta h2 { margin-bottom: .5rem; font-size: 1rem; }
+    .invoice-table { width: 100%; margin: 1rem 0; border-collapse: collapse; }
+    .invoice-table th, .invoice-table td { padding: .9rem; border: 1px solid #e6e6e6; text-align: left; }
+    .invoice-table th { background: #f7f7f7; }
+    .invoice-total { max-width: 360px; margin: 1rem 0 1rem auto; padding: 1rem 0; border-top: 2px solid #333; font-size: 1.2rem; font-weight: 700; }
+    .invoice-payment { margin-top: 2rem; padding: 1rem; background: #f7f7f7; border-radius: 8px; overflow-wrap: anywhere; }
+    .invoice-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+    .invoice-actions[hidden] { display: none; }
+    .invoice-error { color: #a32626; text-align: center; }
+    @media print {
+      @page { margin: 16mm; }
+      body.invoice-page { background: #fff; }
+      .invoice-page .navbar, .invoice-page footer, .invoice-actions, #invoice-loading, #invoice-error { display: none !important; }
+      .invoice-page .section { padding: 0; }
+      .invoice-card { padding: 0; box-shadow: none; }
+      .invoice-status { border: 1px solid #155724; }
+    }
+  </style>
+</head>
+<body class="invoice-page">
+  <nav class="navbar">
+    <div class="nav-container">
+      <a class="logo" href="index.html"><h2>Samra Architect</h2></a>
+      <a class="btn btn-secondary" id="back-to-confirmation" href="#">Booking status</a>
+    </div>
+  </nav>
+
+  <main class="section">
+    <div class="container invoice-container">
+      <p id="invoice-loading" class="subtitle" role="status" aria-live="polite">Loading issued invoice…</p>
+      <p id="invoice-error" class="invoice-error" role="alert" hidden></p>
+
+      <article id="invoice-document" class="invoice-card" hidden>
+        <div class="invoice-heading">
+          <div>
+            <h1>Payment Invoice</h1>
+            <p class="invoice-number">Invoice <span id="invoice-number">—</span></p>
+            <p>Samra Architect</p>
+          </div>
+          <span class="invoice-status">PAYMENT APPROVED</span>
+        </div>
+
+        <div class="invoice-meta">
+          <section>
+            <h2>Bill to</h2>
+            <p id="customer-name">—</p>
+            <p id="customer-email">—</p>
+            <p id="customer-phone">—</p>
+            <p id="customer-location"></p>
+          </section>
+          <section>
+            <h2>Invoice details</h2>
+            <p>Booking ID: <span id="booking-id">—</span></p>
+            <p>Issued: <span id="issued-at">—</span></p>
+            <p>Currency: INR</p>
+          </section>
+        </div>
+
+        <table class="invoice-table">
+          <thead>
+            <tr><th>Description</th><th>Qty</th><th>Amount</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td id="service-name">—</td>
+              <td>1</td>
+              <td id="line-amount">—</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="invoice-total">
+          <span>Total paid</span>
+          <span id="total-paid">—</span>
+        </div>
+        <section class="invoice-payment">
+          <h2>Payment record</h2>
+          <p>Status: Approved</p>
+          <p>Method: UPI</p>
+          <p>UTR/reference: <span id="payment-utr">—</span></p>
+          <p>Payment date: <span id="payment-date">—</span></p>
+        </section>
+        <p>Thank you for choosing Samra Architect.</p>
+      </article>
+
+      <p id="invoice-actions" class="invoice-actions" hidden>
+        <button id="print-invoice" class="btn btn-primary" type="button"><i class="fas fa-print"></i> Print / Save as PDF</button>
+        <a id="confirmation-link" class="btn btn-secondary" href="#">Back to booking status</a>
+      </p>
+    </div>
+  </main>
+
+  <footer><div class="footer-bottom"><p>© 2026 Samra Architect. All rights reserved.</p></div></footer>
+  <script type="module" src="src/invoice.js"></script>
+</body>
+</html>

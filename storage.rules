@@ -1,0 +1,58 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null && request.auth.token.get('admin', false) == true;
+    }
+
+    function isValidPublicImage() {
+      return request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/(avif|gif|jpeg|png|webp)');
+    }
+
+    function ownsPendingBooking(uid, bookingId) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && firestore.get(/databases/(default)/documents/bookings/$(bookingId)).data.ownerUid == uid
+        && firestore.get(/databases/(default)/documents/bookings/$(bookingId)).data.status == 'awaiting_payment';
+    }
+
+    match /public/{collection}/{fileName} {
+      allow read: if collection in ['portfolio', 'content'];
+      allow create, update: if isAdmin()
+        && collection in ['portfolio', 'content']
+        && fileName.matches('[A-Za-z0-9_-]+\\.(avif|gif|jpe?g|png|webp)')
+        && isValidPublicImage();
+      allow delete: if isAdmin()
+        && collection in ['portfolio', 'content']
+        && fileName.matches('[A-Za-z0-9_-]+\\.(avif|gif|jpe?g|png|webp)');
+    }
+
+    match /private/{path=**} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /private/paymentScreenshots/{uid}/{bookingId}/{fileName} {
+      allow read: if isAdmin();
+      allow create: if ownsPendingBooking(uid, bookingId)
+        && fileName.matches('[A-Za-z0-9_-]{20,64}\\.(jpg|jpeg|png|webp|pdf)')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && (
+          (fileName.matches('.*\\.(jpg|jpeg)') && request.resource.contentType == 'image/jpeg')
+          || (fileName.matches('.*\\.png') && request.resource.contentType == 'image/png')
+          || (fileName.matches('.*\\.webp') && request.resource.contentType == 'image/webp')
+          || (fileName.matches('.*\\.pdf') && request.resource.contentType == 'application/pdf')
+        );
+      allow delete: if ownsPendingBooking(uid, bookingId)
+        && fileName.matches('[A-Za-z0-9_-]{20,64}\\.(jpg|jpeg|png|webp|pdf)');
+      allow update: if false;
+    }
+
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}

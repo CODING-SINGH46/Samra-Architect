@@ -1,0 +1,26 @@
+{
+  "name": "samra-architect-backend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test",
+    "test:integration": "node scripts/emulator-integration.js",
+    "admin:claim": "node scripts/set-admin-claim.js",
+    "seed:services": "node scripts/seed-services.js"
+  },
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  },
+  "devDependencies": {
+    "firebase": "^12.9.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
+  }
+}

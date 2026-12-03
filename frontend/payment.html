@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UPI Payment | Samra Architect</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <style>
+    /* Add these styles to existing style.css or here */
+    .upi-details-box {
+      background: white;
+      padding: 2rem;
+      border-radius: 10px;
+      text-align: center;
+      margin: 2rem 0;
+      box-shadow: 0 5px 15px rgba(0,0,0,0.1);
+    }
+    
+    .upi-id-display {
+      background: #f8f9fa;
+      padding: 1rem;
+      border-radius: 8px;
+      margin: 1rem 0;
+      font-family: monospace;
+      font-size: 1.2rem;
+      color: var(--primary);
+      border: 2px dashed var(--primary);
+    }
+    
+    .copy-btn {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 8px 20px;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-left: 10px;
+    }
+    
+
+  </style>
+</head>
+<body>
+
+  <nav class="navbar">
+    <div class="nav-container">
+      <div class="logo">
+        <h2>Samra Architect</h2>
+      </div>
+      <ul class="nav-menu">
+        <li><a href="index.html">Home</a></li>
+        <li><a href="book.html">← Back to Booking</a></li>
+      </ul>
+    </div>
+  </nav>
+
+  <header class="small-header">
+    <div class="container">
+      <h1>UPI Payment</h1>
+      <p>Pay via UPI QR Code or UPI ID</p>
+    </div>
+  </header>
+
+  <section class="section">
+    <div class="container">
+      <div class="payment-container">
+        <div class="payment-steps">
+          <div class="step">
+            <span class="step-number">1</span>
+            <span class="step-text">Booking</span>
+          </div>
+          <div class="step active">
+            <span class="step-number">2</span>
+            <span class="step-text">UPI Payment</span>
+          </div>
+          <div class="step">
+            <span class="step-number">3</span>
+            <span class="step-text">Confirmation</span>
+          </div>
+        </div>
+
+        <div class="payment-content">
+          <!-- Order Summary -->
+          <div class="order-summary">
+            <h3><i class="fas fa-receipt"></i> Order Summary</h3>
+            <div class="summary-item">
+              <span>Service:</span>
+              <span id="orderService">Loading…</span>
+            </div>
+            <div class="summary-item">
+              <span>Amount:</span>
+              <span class="price" id="orderAmount">—</span>
+            </div>
+            <div class="summary-item">
+              <span>Booking ID:</span>
+              <span id="bookingId">Loading…</span>
+            </div>
+          </div>
+
+          <!-- UPI Payment Section -->
+          <div class="upi-details-box">
+            <h3><i class="fas fa-qrcode"></i> Pay via UPI</h3>
+            <p>Scan QR code or use UPI ID to complete payment</p>
+            
+            <!-- QR Code -->
+            <div class="qr-container">
+              <canvas class="qr-code" id="qrcode" width="200" height="200"></canvas>
+              <p class="qr-amount">Amount: <span id="qrAmount">—</span></p>
+            </div>
+            
+            <!-- UPI ID -->
+            <div class="upi-id-section">
+              <h4><i class="fas fa-mobile-alt"></i> UPI ID</h4>
+              <div class="upi-id-display">
+                <span id="upiId">Loading…</span>
+                <button class="copy-btn" id="copyUPI" type="button">
+                  <i class="fas fa-copy"></i> Copy
+                </button>
+              </div>
+              <p class="note">Send exact amount to this UPI ID</p>
+            </div>
+            
+            <!-- Payment Instructions -->
+            <div class="payment-instructions">
+              <h4><i class="fas fa-list-ol"></i> Payment Instructions:</h4>
+              <ol style="text-align: left; margin: 1rem 0;">
+                <li>Scan QR code with any UPI app</li>
+                <li>Or send payment to the UPI ID shown above</li>
+                <li>After payment, save screenshot of payment confirmation</li>
+                <li>Enter UTR/Reference number below</li>
+                <li>Upload payment screenshot</li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- UTR Entry Section -->
+          <div class="utr-section active" id="utrSection">
+            <h3><i class="fas fa-receipt"></i> Payment Verification</h3>
+            <p>Enter payment details to verify your payment</p>
+            
+            <form class="utr-form" id="utrForm">
+              <div class="form-group">
+                <label for="utrNumber"><i class="fas fa-hashtag"></i> UTR/Reference Number *</label>
+                <input type="text" id="utrNumber" placeholder="Enter 12-digit UTR number" required 
+                       pattern="[0-9]{12}" title="12-digit UTR number">
+                <small class="form-help">Find this in your bank or UPI app payment details</small>
+              </div>
+              
+              <div class="form-group">
+                <label for="paymentDateTime"><i class="fas fa-calendar"></i> Payment Date & Time *</label>
+                <input type="datetime-local" id="paymentDateTime" required>
+              </div>
+              
+              <div class="form-group">
+                <label for="screenshot"><i class="fas fa-file-image"></i> Payment Screenshot *</label>
+                <label class="file-upload" for="screenshot">
+                  <i class="fas fa-cloud-upload-alt"></i>
+                  <p>Choose your payment screenshot</p>
+                  <p><small>PNG, JPG, PDF up to 5MB</small></p>
+                </label>
+                <input type="file" id="screenshot" accept="image/jpeg,image/png,image/webp,application/pdf" 
+                       style="display: none" required>
+                <div class="file-preview" id="filePreview" hidden>
+                  <img id="previewImage" src="" alt="Preview">
+                  <p id="fileName"></p>
+                  <button type="button" class="btn btn-secondary btn-small" id="removeFile">
+                    <i class="fas fa-trash"></i> Remove
+                  </button>
+                </div>
+              </div>
+              
+              <p id="paymentError" class="form-help" role="alert" hidden></p>
+              <button id="submitPayment" type="submit" class="btn btn-primary btn-large btn-block">
+                <i class="fas fa-check-circle"></i> Submit Payment Details
+              </button>
+            </form>
+            
+            <div class="payment-verified" id="paymentVerified" hidden>
+              <i class="fas fa-clock"></i> Payment details received. Awaiting verification.
+            </div>
+          </div>
+
+          <p id="paymentNotice" class="form-help" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script type="module" src="src/payment.js"></script>
+</body>
+</html>

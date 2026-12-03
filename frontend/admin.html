@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Admin Sign In | Samra Architect</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="admin-page">
+  <main class="admin-shell">
+    <section class="admin-card" aria-labelledby="admin-title">
+      <a class="admin-home-link" href="index.html">Samra Architect</a>
+      <h1 id="admin-title">Administrator access</h1>
+      <p class="admin-intro">Sign in with an authorized administrator account.</p>
+
+      <p id="auth-status" class="admin-status" role="status" aria-live="polite">
+        Loading secure sign-in…
+      </p>
+
+      <form id="login-form" class="admin-login-form" hidden>
+        <div class="form-group">
+          <label for="email">Email address</label>
+          <input id="email" name="email" type="email" autocomplete="username" required>
+        </div>
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
+        <p id="login-error" class="admin-error" role="alert" hidden></p>
+        <button id="login-button" class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+
+      <section id="admin-dashboard" class="admin-dashboard" aria-labelledby="dashboard-title" hidden>
+        <div class="admin-dashboard-header">
+          <div>
+            <h2 id="dashboard-title">Admin dashboard</h2>
+            <p class="admin-identity">Signed in as <span id="admin-email"></span></p>
+          </div>
+          <button id="sign-out-button" class="btn btn-secondary" type="button">Sign out</button>
+        </div>
+        <p id="dashboard-message" class="admin-status" role="status" aria-live="polite" hidden></p>
+
+        <nav class="admin-tabs" aria-label="Admin sections">
+          <button type="button" class="active" data-tab="overview">Overview</button>
+          <button type="button" data-tab="bookings">Bookings</button>
+          <button type="button" data-tab="payments">Payments</button>
+          <button type="button" data-tab="invoices">Invoices</button>
+          <button type="button" data-tab="services">Services & pricing</button>
+          <button type="button" data-tab="portfolio">Portfolio</button>
+          <button type="button" data-tab="content">Website content</button>
+          <button type="button" data-tab="settings">Website settings</button>
+          <button type="button" data-tab="profile">Admin profile</button>
+        </nav>
+
+        <section class="admin-panel active" id="panel-overview" data-panel="overview">
+          <h3>Business overview</h3>
+          <div id="dashboard-stats" class="admin-stats" aria-live="polite"></div>
+          <button type="button" class="btn btn-secondary" data-refresh-stats>Refresh statistics</button>
+        </section>
+        <section class="admin-panel" id="panel-bookings" data-panel="bookings">
+          <h3>Bookings and customer details</h3>
+          <div id="bookings-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="bookings" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-payments" data-panel="payments">
+          <h3>Payment review</h3>
+          <div id="payments-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="payments" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-invoices" data-panel="invoices">
+          <h3>Issued invoices</h3>
+          <div id="invoices-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="invoices" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-services" data-panel="services">
+          <div class="admin-section-heading">
+            <h3>Services and pricing</h3>
+            <button type="button" class="btn btn-primary" data-new-record="services">Add service</button>
+          </div>
+          <form id="services-form" class="admin-record-form" hidden></form>
+          <div id="services-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="services" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-portfolio" data-panel="portfolio">
+          <div class="admin-section-heading">
+            <h3>Portfolio projects</h3>
+            <button type="button" class="btn btn-primary" data-new-record="portfolio">Add project</button>
+          </div>
+          <form id="portfolio-form" class="admin-record-form" hidden></form>
+          <div id="portfolio-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="portfolio" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-content" data-panel="content">
+          <div class="admin-section-heading">
+            <h3>Website content</h3>
+            <button type="button" class="btn btn-primary" data-new-record="siteContent">Add content</button>
+          </div>
+          <form id="siteContent-form" class="admin-record-form" hidden></form>
+          <div id="siteContent-table" class="admin-table-wrap"></div>
+          <button type="button" class="btn btn-secondary" data-load-more="siteContent" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-settings" data-panel="settings">
+          <h3>Public website settings</h3>
+          <form id="siteSettings-form" class="admin-record-form"></form>
+        </section>
+        <section class="admin-panel" id="panel-profile" data-panel="profile">
+          <h3>Administrator profile</h3>
+          <p>Account: <strong id="profile-email"></strong></p>
+          <p>User ID: <code id="profile-uid"></code></p>
+          <form id="password-reset-form" class="admin-record-form">
+            <p>A password reset link will be sent to the signed-in administrator email address.</p>
+            <button class="btn btn-secondary" type="submit">Send password reset email</button>
+          </form>
+        </section>
+      </section>
+    </section>
+  </main>
+  <script type="module" src="src/admin.js"></script>
+</body>
+</html>

@@ -1,1 +1,12 @@
 .vscode
+node_modules/
+frontend/dist/
+frontend/.env*
+!frontend/.env.example
+backend/.env*
+!backend/.env.example
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.env.local

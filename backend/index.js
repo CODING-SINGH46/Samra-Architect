@@ -1,0 +1,523 @@
+import { getApps, initializeApp } from "firebase-admin/app";
+import { FieldPath, FieldValue, getFirestore } from "firebase-admin/firestore";
+import { getStorage } from "firebase-admin/storage";
+import { defineString } from "firebase-functions/params";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { requireAdmin } from "./authorization.js";
+import { validatePaymentReviewInput } from "./admin-validation.js";
+import { projectCustomerInvoice } from "./invoice-data.js";
+import {
+  validateCollection,
+  validateDocumentData,
+  validateDocumentId,
+  validatePageSize,
+  validatePublicSiteSettings
+} from "./validation.js";
+import {
+  calculateQuote,
+  hashUtr,
+  validateBookingId,
+  validateBookingInput,
+  validatePaymentInput,
+  validateScreenshotMetadata
+} from "./booking-validation.js";
+
+const app = getApps().length ? getApps()[0] : initializeApp();
+const db = getFirestore(app);
+const callableOptions = { region: "us-central1", maxInstances: 10 };
+const storageBucketName = defineString("STORAGE_BUCKET_NAME");
+
+function serializeValue(value) {
+  if (value && typeof value.toDate === "function") {
+    return value.toDate().toISOString();
+  }
+  if (Array.isArray(value)) {
+    return value.map(serializeValue);
+  }
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nestedValue]) => [key, serializeValue(nestedValue)])
+    );
+  }
+  return value;
+}
+
+async function writeAuditLog(actorUid, action, collection, documentId = null, metadata = {}) {
+  await db.collection("adminLogs").add({
+    actorUid,
+    action,
+    collection,
+    documentId,
+    metadata,
+    createdAt: FieldValue.serverTimestamp()
+  });
+}
+
+export const verifyAdminAccess = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  await writeAuditLog(admin.uid, "verifyAdminAccess", "adminLogs");
+  return { uid: admin.uid };
+});
+
+export const adminListDocuments = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const collectionName = validateCollection(request.data?.collection);
+  const limit = validatePageSize(request.data?.limit);
+  const cursor = validateDocumentId(request.data?.cursor, { optional: true });
+  const collection = db.collection(collectionName);
+  let query = collectionName === "adminLogs"
+    ? collection.orderBy("createdAt", "desc").orderBy(FieldPath.documentId())
+    : collection.orderBy(FieldPath.documentId());
+
+  if (cursor) {
+    const cursorSnapshot = await collection.doc(cursor).get();
+    if (!cursorSnapshot.exists) {
+      throw new HttpsError("invalid-argument", "cursor does not identify a document in this collection.");
+    }
+    query = query.startAfter(cursorSnapshot);
+  }
+
+  const snapshot = await query.limit(limit + 1).get();
+  const hasMore = snapshot.docs.length > limit;
+  const page = snapshot.docs.slice(0, limit);
+  await writeAuditLog(admin.uid, "list", collectionName, null, { resultCount: page.length });
+
+  return {
+    items: page.map((document) => ({ ...serializeValue(document.data()), id: document.id })),
+    nextPageCursor: hasMore ? page.at(-1).id : null
+  };
+});
+
+export const getAdminDashboardStats = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const [bookings, pendingPayments, approvedPayments, services, portfolio, siteContent, invoices] =
+    await Promise.all([
+      db.collection("bookings").count().get(),
+      db.collection("payments").where("status", "==", "pending_review").count().get(),
+      db.collection("payments").where("status", "==", "approved").count().get(),
+      db.collection("services").count().get(),
+      db.collection("portfolio").count().get(),
+      db.collection("siteContent").count().get(),
+      db.collection("invoices").count().get()
+    ]);
+  await writeAuditLog(admin.uid, "viewDashboard", "adminLogs");
+  return {
+    bookings: bookings.data().count,
+    pendingPayments: pendingPayments.data().count,
+    approvedPayments: approvedPayments.data().count,
+    services: services.data().count,
+    portfolio: portfolio.data().count,
+    siteContent: siteContent.data().count,
+    invoices: invoices.data().count
+  };
+});
+
+export const adminReviewPayment = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const input = validatePaymentReviewInput(request.data);
+  const bookingRef = db.collection("bookings").doc(input.bookingId);
+  const paymentRef = db.collection("payments").doc(input.bookingId);
+  const invoiceRef = db.collection("invoices").doc(input.bookingId);
+  const auditRef = db.collection("adminLogs").doc();
+
+  return db.runTransaction(async (transaction) => {
+    const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+      transaction.get(bookingRef),
+      transaction.get(paymentRef),
+      transaction.get(invoiceRef)
+    ]);
+    if (!bookingSnapshot.exists || !paymentSnapshot.exists) {
+      throw new HttpsError("not-found", "The booking payment was not found.");
+    }
+
+    const payment = paymentSnapshot.data();
+    if (payment.status !== "pending_review" || bookingSnapshot.get("status") !== "payment_submitted") {
+      throw new HttpsError("failed-precondition", "This payment has already been reviewed.");
+    }
+
+    const now = FieldValue.serverTimestamp();
+    const approved = input.decision === "approve";
+    transaction.update(paymentRef, {
+      status: approved ? "approved" : "rejected",
+      reviewReason: approved ? null : input.reason,
+      reviewedBy: admin.uid,
+      reviewedAt: now,
+      updatedAt: now
+    });
+    transaction.update(bookingRef, {
+      status: approved ? "payment_approved" : "payment_rejected",
+      updatedAt: now
+    });
+
+    if (approved) {
+      if (invoiceSnapshot.exists) {
+        throw new HttpsError("already-exists", "An invoice already exists for this booking.");
+      }
+      const booking = bookingSnapshot.data();
+      transaction.create(invoiceRef, {
+        bookingId: input.bookingId,
+        invoiceNumber: `SAMRA-${input.bookingId.toUpperCase()}`,
+        customer: booking.customer,
+        service: booking.quote.serviceName,
+        amountPaise: booking.quote.totalPaise,
+        currency: booking.quote.currency,
+        paymentId: paymentRef.id,
+        status: "issued",
+        issuedBy: admin.uid,
+        issuedAt: now,
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+
+    transaction.create(auditRef, {
+      actorUid: admin.uid,
+      action: approved ? "approvePayment" : "rejectPayment",
+      collection: "payments",
+      documentId: input.bookingId,
+      metadata: approved ? {} : { reason: input.reason },
+      createdAt: now
+    });
+    return {
+      bookingId: input.bookingId,
+      paymentStatus: approved ? "approved" : "rejected",
+      invoiceId: approved ? invoiceRef.id : null
+    };
+  });
+});
+
+export const adminUpsertDocument = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const collectionName = validateCollection(request.data?.collection, { writable: true });
+  const documentId = validateDocumentId(request.data?.documentId, { optional: true });
+  const data = validateDocumentData(collectionName, request.data?.data);
+  const collection = db.collection(collectionName);
+  const document = documentId ? collection.doc(documentId) : collection.doc();
+  const audit = db.collection("adminLogs").doc();
+  let created = false;
+
+  await db.runTransaction(async (transaction) => {
+    const existing = await transaction.get(document);
+    created = !existing.exists;
+    transaction.set(document, {
+      ...data,
+      createdAt: existing.exists
+        ? existing.get("createdAt") ?? FieldValue.serverTimestamp()
+        : FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    transaction.set(audit, {
+      actorUid: admin.uid,
+      action: created ? "create" : "update",
+      collection: collectionName,
+      documentId: document.id,
+      metadata: {},
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+
+  return { id: document.id, created };
+});
+
+export const adminDeleteDocument = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const collectionName = validateCollection(request.data?.collection, { writable: true });
+  const documentId = validateDocumentId(request.data?.documentId);
+  const document = db.collection(collectionName).doc(documentId);
+  const audit = db.collection("adminLogs").doc();
+
+  await db.runTransaction(async (transaction) => {
+    const existing = await transaction.get(document);
+    if (!existing.exists) {
+      throw new HttpsError("not-found", "The requested document does not exist.");
+    }
+    transaction.delete(document);
+    transaction.set(audit, {
+      actorUid: admin.uid,
+      action: "delete",
+      collection: collectionName,
+      documentId,
+      metadata: {},
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+
+  return { id: documentId, deleted: true };
+});
+
+export const getPublicSiteData = onCall(callableOptions, async () => {
+  const [services, portfolio, siteContent, siteSettings] = await Promise.all([
+    db.collection("services").where("active", "==", true).limit(100).get(),
+    db.collection("portfolio").where("published", "==", true).limit(100).get(),
+    db.collection("siteContent").where("published", "==", true).limit(100).get(),
+    db.collection("siteSettings").doc("public").get()
+  ]);
+
+  const projectPublicDocuments = (documents, fields) => documents
+    .map((document) => {
+      const data = document.data();
+      return {
+        id: document.id,
+        ...Object.fromEntries(
+          fields
+            .filter((field) => data[field] !== undefined)
+            .map((field) => [field, serializeValue(data[field])])
+        )
+      };
+    })
+    .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0));
+
+  return {
+    services: projectPublicDocuments(services.docs, [
+      "name", "description", "category", "price", "priceType", "sortOrder"
+    ]),
+    portfolio: projectPublicDocuments(portfolio.docs, [
+      "title", "description", "category", "imagePath", "year", "sortOrder"
+    ]),
+    siteContent: projectPublicDocuments(siteContent.docs, [
+      "title", "subtitle", "body", "imagePath"
+    ]),
+    siteSettings: siteSettings.exists ? validatePublicSiteSettings(siteSettings.data()) : {}
+  };
+});
+
+export const createBooking = onCall(callableOptions, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "A customer session is required.");
+  }
+  const input = validateBookingInput(request.data);
+  const serviceRef = db.collection("services").doc(input.serviceId);
+  const settingsRef = db.collection("siteSettings").doc("public");
+  const bookingRef = db.collection("bookings").doc();
+  const auditRef = db.collection("adminLogs").doc();
+
+  const booking = await db.runTransaction(async (transaction) => {
+    const [serviceSnapshot, settingsSnapshot] = await Promise.all([
+      transaction.get(serviceRef),
+      transaction.get(settingsRef)
+    ]);
+
+    if (!serviceSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "The selected service is unavailable.");
+    }
+
+    const service = { id: serviceSnapshot.id, ...serviceSnapshot.data() };
+    const quote = calculateQuote(service, input.areaSqFt);
+    const publicSettings = settingsSnapshot.exists
+      ? validatePublicSiteSettings(settingsSnapshot.data())
+      : {};
+
+    if (
+      typeof publicSettings.upiId !== "string" ||
+      !/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(publicSettings.upiId)
+    ) {
+      throw new HttpsError("failed-precondition", "Online payment is not configured. Please contact the business.");
+    }
+
+    transaction.create(bookingRef, {
+      ownerUid: request.auth.uid,
+      customer: {
+        name: input.name,
+        email: input.email,
+        phone: input.phone,
+        projectLocation: input.projectLocation
+      },
+      quote,
+      status: "awaiting_payment",
+      termsAccepted: true,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+
+    transaction.create(auditRef, {
+      actorUid: request.auth.uid,
+      action: "customerBookingCreated",
+      collection: "bookings",
+      documentId: bookingRef.id,
+      metadata: { serviceId: quote.serviceId },
+      createdAt: FieldValue.serverTimestamp()
+    });
+
+    return { bookingId: bookingRef.id, quote, upiId: publicSettings.upiId };
+  });
+
+  return booking;
+});
+
+export const getBookingForCustomer = onCall(callableOptions, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "A customer session is required.");
+  }
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+    db.collection("bookings").doc(bookingId).get(),
+    db.collection("payments").doc(bookingId).get(),
+    db.collection("invoices").doc(bookingId).get()
+  ]);
+
+  if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== request.auth.uid) {
+    throw new HttpsError("not-found", "Booking was not found.");
+  }
+
+  const booking = bookingSnapshot.data();
+  const settingsSnapshot = await db.collection("siteSettings").doc("public").get();
+  const settings = settingsSnapshot.exists
+    ? validatePublicSiteSettings(settingsSnapshot.data())
+    : {};
+
+  return {
+    bookingId: bookingSnapshot.id,
+    customer: booking.customer,
+    quote: booking.quote,
+    status: booking.status,
+    createdAt: serializeValue(booking.createdAt),
+    payment: paymentSnapshot.exists
+      ? {
+          status: paymentSnapshot.get("status"),
+          utrNumber: paymentSnapshot.get("utrNumber"),
+          paymentTime: serializeValue(paymentSnapshot.get("paymentTime"))
+        }
+      : null,
+    invoiceAvailable: paymentSnapshot.exists
+      && paymentSnapshot.get("status") === "approved"
+      && invoiceSnapshot.exists
+      && invoiceSnapshot.get("status") === "issued",
+    upiId: settings.upiId ?? null
+  };
+});
+
+export const getInvoiceForCustomer = onCall(callableOptions, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "A customer session is required.");
+  }
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const bookingRef = db.collection("bookings").doc(bookingId);
+  const paymentRef = db.collection("payments").doc(bookingId);
+  const invoiceRef = db.collection("invoices").doc(bookingId);
+  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+    bookingRef.get(),
+    paymentRef.get(),
+    invoiceRef.get()
+  ]);
+  if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== request.auth.uid) {
+    throw new HttpsError("not-found", "Invoice was not found.");
+  }
+  if (!paymentSnapshot.exists || paymentSnapshot.get("status") !== "approved") {
+    throw new HttpsError("failed-precondition", "An invoice is available only after payment approval.");
+  }
+  if (!invoiceSnapshot.exists || invoiceSnapshot.get("status") !== "issued") {
+    throw new HttpsError("failed-precondition", "The approved payment does not have an issued invoice yet.");
+  }
+
+  const invoice = invoiceSnapshot.data();
+  const payment = paymentSnapshot.data();
+  const booking = bookingSnapshot.data();
+  if (
+    invoiceSnapshot.id !== bookingId ||
+    invoice.bookingId !== bookingId ||
+    invoice.paymentId !== paymentSnapshot.id ||
+    payment.bookingId !== bookingId ||
+    invoice.amountPaise !== payment.amountPaise ||
+    invoice.amountPaise !== booking.quote?.totalPaise
+  ) {
+    throw new HttpsError("internal", "The invoice does not match the approved booking payment.");
+  }
+
+  return serializeValue(projectCustomerInvoice(
+    invoiceSnapshot.id,
+    invoice,
+    payment
+  ));
+});
+
+export const submitPayment = onCall(callableOptions, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "A customer session is required.");
+  }
+  const input = validatePaymentInput(request.data);
+  const uid = request.auth.uid;
+  const screenshotPath =
+    `private/paymentScreenshots/${uid}/${input.bookingId}/${input.screenshotId}.${input.screenshotExtension}`;
+  const screenshot = getStorage(app).bucket(storageBucketName.value()).file(screenshotPath);
+  let metadata;
+  try {
+    [metadata] = await screenshot.getMetadata();
+  } catch (error) {
+    if (error.code === 404 || error.code === "404") {
+      throw new HttpsError("failed-precondition", "Upload the payment screenshot before submitting payment details.");
+    }
+    console.error("Could not verify the payment screenshot in Cloud Storage.", error);
+    throw new HttpsError("internal", "Could not verify the uploaded payment screenshot.");
+  }
+  const verifiedScreenshot = validateScreenshotMetadata(metadata, input.screenshotExtension);
+  const utrHash = hashUtr(input.utrNumber);
+  const bookingRef = db.collection("bookings").doc(input.bookingId);
+  const paymentRef = db.collection("payments").doc(input.bookingId);
+  const auditRef = db.collection("adminLogs").doc();
+
+  return db.runTransaction(async (transaction) => {
+    const bookingSnapshot = await transaction.get(bookingRef);
+    const paymentSnapshot = await transaction.get(paymentRef);
+
+    if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== uid) {
+      throw new HttpsError("not-found", "Booking was not found.");
+    }
+
+    if (bookingSnapshot.get("status") === "payment_submitted" && paymentSnapshot.exists) {
+      if (
+        paymentSnapshot.get("utrHash") === utrHash &&
+        paymentSnapshot.get("screenshotPath") === screenshotPath
+      ) {
+        return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: true };
+      }
+      throw new HttpsError("failed-precondition", "Payment details have already been submitted for this booking.");
+    }
+    if (bookingSnapshot.get("status") !== "awaiting_payment" || paymentSnapshot.exists) {
+      throw new HttpsError("failed-precondition", "This booking is not accepting payment submissions.");
+    }
+
+    const paymentTime = input.paymentTime;
+    const bookingCreatedAt = bookingSnapshot.get("createdAt");
+    if (bookingCreatedAt && paymentTime.getTime() < bookingCreatedAt.toMillis()) {
+      throw new HttpsError("invalid-argument", "Payment time cannot be earlier than the booking.");
+    }
+
+    const duplicateQuery = db.collection("payments")
+      .where("utrHash", "==", utrHash)
+      .limit(1);
+    const duplicateSnapshot = await transaction.get(duplicateQuery);
+    if (!duplicateSnapshot.empty) {
+      throw new HttpsError("already-exists", "This UTR/reference number has already been submitted.");
+    }
+
+    transaction.create(paymentRef, {
+      bookingId: input.bookingId,
+      ownerUid: uid,
+      amountPaise: bookingSnapshot.get("quote.totalPaise"),
+      currency: "INR",
+      utrNumber: input.utrNumber,
+      utrHash,
+      paymentTime: paymentTime,
+      screenshotPath,
+      screenshotSize: verifiedScreenshot.size,
+      screenshotContentType: verifiedScreenshot.contentType,
+      status: "pending_review",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    transaction.update(bookingRef, {
+      status: "payment_submitted",
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    transaction.create(auditRef, {
+      actorUid: uid,
+      action: "customerPaymentSubmitted",
+      collection: "payments",
+      documentId: input.bookingId,
+      metadata: { status: "pending_review" },
+      createdAt: FieldValue.serverTimestamp()
+    });
+
+    return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: false };
+  });
+});
