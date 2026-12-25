@@ -11,7 +11,7 @@ const schemas = {
   services: [
     { name: "name", label: "Service name", required: true, maxLength: 120 },
     { name: "description", label: "Description", type: "textarea", maxLength: 2000 },
-    { name: "category", label: "Category", required: true, maxLength: 80 },
+    { name: "category", label: "Category", type: "category", required: true, maxLength: 80 },
     { name: "price", label: "Price (INR)", type: "number", min: 0, max: 100000000, step: 0.01, required: true },
     { name: "priceType", label: "Price type", type: "select", options: [["fixed", "Fixed price"], ["perSqft", "Per square foot"]] },
     { name: "active", label: "Available to customers", type: "checkbox" },
@@ -85,6 +85,7 @@ export function startAdminDashboard({ auth, user }) {
   const loadedPanels = new Set();
   let currentSettings = {};
   let activeImagePreview;
+  let serviceCategories;
 
   function showMessage(text, isError = false) {
     message.textContent = text;
@@ -360,6 +361,103 @@ export function startAdminDashboard({ auth, user }) {
     return group;
   }
 
+  async function loadServiceCategories() {
+    if (serviceCategories) return serviceCategories;
+    const categories = new Set();
+    let cursor;
+    do {
+      const response = await listDocuments({
+        collection: "services",
+        limit: PAGE_SIZE,
+        ...(cursor ? { cursor } : {})
+      });
+      for (const record of response.data.items) {
+        if (record.category) categories.add(record.category);
+      }
+      cursor = response.data.nextPageCursor;
+    } while (cursor);
+    serviceCategories = [...categories].sort((left, right) => left.localeCompare(right));
+    return serviceCategories;
+  }
+
+  function buildCategoryField(field, value, categories) {
+    const group = createElement("div", undefined, "form-group");
+    const label = createElement("label", field.label);
+    const select = document.createElement("select");
+    select.id = `record-${field.name}`;
+    select.name = field.name;
+    select.required = true;
+    select.add(new Option("Choose category...", ""));
+    for (const category of categories) select.add(new Option(category, category));
+    if (value && !categories.includes(value)) select.add(new Option(value, value));
+    select.value = value || "";
+    label.htmlFor = select.id;
+
+    const addButton = createElement("button", "Add category", "btn btn-secondary btn-small");
+    addButton.type = "button";
+    const categoryInput = document.createElement("input");
+    categoryInput.type = "text";
+    categoryInput.maxLength = field.maxLength;
+    categoryInput.placeholder = "New category name";
+    categoryInput.setAttribute("aria-label", "New category name");
+    categoryInput.hidden = true;
+    const useButton = createElement("button", "Use category", "btn btn-primary btn-small");
+    useButton.type = "button";
+    useButton.hidden = true;
+    const cancelButton = createElement("button", "Cancel", "btn btn-secondary btn-small");
+    cancelButton.type = "button";
+    cancelButton.hidden = true;
+    const hint = createElement(
+      "small",
+      "New categories are saved with this service and appear in booking when an active service uses them."
+    );
+    hint.hidden = true;
+
+    addButton.addEventListener("click", () => {
+      addButton.hidden = true;
+      categoryInput.hidden = false;
+      categoryInput.required = true;
+      useButton.hidden = false;
+      cancelButton.hidden = false;
+      hint.hidden = false;
+      categoryInput.focus();
+    });
+    useButton.addEventListener("click", () => {
+      const newCategory = categoryInput.value.trim();
+      if (!newCategory) {
+        categoryInput.reportValidity();
+        return;
+      }
+      const existing = [...select.options].find(
+        (option) => option.value.toLowerCase() === newCategory.toLowerCase()
+      );
+      if (existing) select.value = existing.value;
+      else {
+        select.add(new Option(newCategory, newCategory));
+        select.value = newCategory;
+      }
+      categoryInput.value = "";
+      categoryInput.required = false;
+      categoryInput.hidden = true;
+      useButton.hidden = true;
+      cancelButton.hidden = true;
+      hint.hidden = true;
+      addButton.hidden = false;
+    });
+    cancelButton.addEventListener("click", () => {
+      categoryInput.value = "";
+      categoryInput.required = false;
+      categoryInput.hidden = true;
+      useButton.hidden = true;
+      cancelButton.hidden = true;
+      hint.hidden = true;
+      addButton.hidden = false;
+    });
+
+    group.append(label, select, addButton, categoryInput, useButton, cancelButton, hint);
+    return group;
+  }
+
   async function uploadImage(collection, file) {
     const extension = imageExtensions.get(file.type);
     if (!extension || file.size < 1 || file.size >= MAX_IMAGE_SIZE) {
@@ -378,7 +476,7 @@ export function startAdminDashboard({ auth, user }) {
     return input.value.trim();
   }
 
-  function editRecord(collection, record) {
+  async function editRecord(collection, record) {
     const form = document.getElementById(`${collection}-form`);
     form.replaceChildren();
     const idInput = document.createElement("input");
@@ -386,8 +484,19 @@ export function startAdminDashboard({ auth, user }) {
     idInput.name = "documentId";
     idInput.value = record?.id || "";
     form.append(idInput);
+    let categories;
+    if (collection === "services") {
+      try {
+        categories = await loadServiceCategories();
+      } catch (error) {
+        showMessage(callableError(error, "Could not load service categories."), true);
+        return;
+      }
+    }
     for (const field of schemas[collection]) {
-      form.append(buildField(field, record?.[field.name]));
+      form.append(collection === "services" && field.name === "category"
+        ? buildCategoryField(field, record?.[field.name], categories)
+        : buildField(field, record?.[field.name]));
     }
     const formMessage = createElement("p", "", "admin-form-message");
     formMessage.setAttribute("role", "alert");
@@ -416,6 +525,7 @@ export function startAdminDashboard({ auth, user }) {
         const documentId = idInput.value || undefined;
         const response = await upsertDocument({ collection, ...(documentId ? { documentId } : {}), data });
         form.hidden = true;
+        if (collection === "services") serviceCategories = null;
         showMessage(`${collection} record ${response.data.created ? "created" : "updated"}.`);
         await Promise.all([loadManagedCollection(collection, true), loadStats()]);
       } catch (error) {
@@ -430,6 +540,7 @@ export function startAdminDashboard({ auth, user }) {
     if (!window.confirm(`Delete "${record.name || record.title || record.id}"? This cannot be undone.`)) return;
     try {
       await deleteDocument({ collection, documentId: record.id });
+      if (collection === "services") serviceCategories = null;
       showMessage("Record deleted.");
       await Promise.all([loadManagedCollection(collection, true), loadStats()]);
     } catch (error) {

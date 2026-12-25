@@ -1,3 +1,5 @@
+import { formatServiceCategory } from "./service-category.js";
+
 const form = document.getElementById("bookingForm");
 const categorySelect = document.getElementById("category");
 const serviceSelect = document.getElementById("service");
@@ -91,8 +93,17 @@ async function initializeBooking() {
 
     if (!Array.isArray(services) || services.length === 0) {
       showError("Online booking is temporarily unavailable. Please contact us directly.");
+      categorySelect.replaceChildren(new Option("No categories available", ""));
+      submitButton.disabled = true;
+      return;
     }
 
+    const categories = [...new Set(services.map((service) => service.category))];
+    categorySelect.replaceChildren(new Option("Choose category...", ""));
+    for (const category of categories) {
+      categorySelect.add(new Option(formatServiceCategory(category), category));
+    }
+    categorySelect.disabled = false;
     populateServices();
   } catch (error) {
     console.error("Could not load booking services.", error);

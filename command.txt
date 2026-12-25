@@ -1,0 +1,2 @@
+cd /d "E:\HTML Projects\Samra-Architect\frontend"
+npm run dev

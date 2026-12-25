@@ -247,7 +247,7 @@ export const adminDeleteDocument = onCall(callableOptions, async (request) => {
 
 export const getPublicSiteData = onCall(callableOptions, async () => {
   const [services, portfolio, siteContent, siteSettings] = await Promise.all([
-    db.collection("services").where("active", "==", true).limit(100).get(),
+    db.collection("services").where("active", "==", true).get(),
     db.collection("portfolio").where("published", "==", true).limit(100).get(),
     db.collection("siteContent").where("published", "==", true).limit(100).get(),
     db.collection("siteSettings").doc("public").get()
