@@ -46,7 +46,6 @@
         <nav class="admin-tabs" aria-label="Admin sections">
           <button type="button" class="active" data-tab="overview">Overview</button>
           <button type="button" data-tab="bookings">Bookings</button>
-          <button type="button" data-tab="payments">Payments</button>
           <button type="button" data-tab="invoices">Invoices</button>
           <button type="button" data-tab="services">Services & pricing</button>
           <button type="button" data-tab="portfolio">Portfolio</button>
@@ -62,17 +61,13 @@
         </section>
         <section class="admin-panel" id="panel-bookings" data-panel="bookings">
           <h3>Bookings and customer details</h3>
-          <p>Mark submitted payments as received to approve payment and issue an invoice. Cancelling or deleting a booking is recorded in the admin audit log.</p>
+          <p>Payment review and issued invoices are managed together in the Payments &amp; invoices tab. Cancelling or deleting a booking is recorded in the admin audit log.</p>
           <div id="bookings-table" class="admin-table-wrap"></div>
           <button type="button" class="btn btn-secondary" data-load-more="bookings" hidden>Load more</button>
         </section>
-        <section class="admin-panel" id="panel-payments" data-panel="payments">
-          <h3>Payment review</h3>
-          <div id="payments-table" class="admin-table-wrap"></div>
-          <button type="button" class="btn btn-secondary" data-load-more="payments" hidden>Load more</button>
-        </section>
         <section class="admin-panel" id="panel-invoices" data-panel="invoices">
-          <h3>Issued invoices</h3>
+          <h3>Invoices and payments</h3>
+          <p>Review submitted payments and manage issued invoices here. Download PDF opens the print dialog; choose Save as PDF. WhatsApp and Gmail open prefilled drafts for you to review and send. Attach the downloaded PDF to the draft if you want to send it as a file.</p>
           <div id="invoices-table" class="admin-table-wrap"></div>
           <button type="button" class="btn btn-secondary" data-load-more="invoices" hidden>Load more</button>
         </section>

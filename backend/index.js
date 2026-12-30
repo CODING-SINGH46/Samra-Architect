@@ -114,6 +114,43 @@ export const adminListDocuments = onCall(callableOptions, async (request) => {
   };
 });
 
+export const adminListBillingRecords = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const limit = validatePageSize(request.data?.limit);
+  const cursor = validateDocumentId(request.data?.cursor, { optional: true });
+  const payments = db.collection("payments");
+  let query = payments.orderBy(FieldPath.documentId());
+  if (cursor) {
+    const cursorSnapshot = await payments.doc(cursor).get();
+    if (!cursorSnapshot.exists) {
+      throw new HttpsError("invalid-argument", "cursor does not identify a payment record.");
+    }
+    query = query.startAfter(cursorSnapshot);
+  }
+
+  const snapshot = await query.limit(limit + 1).get();
+  const hasMore = snapshot.docs.length > limit;
+  const page = snapshot.docs.slice(0, limit);
+  await writeAuditLog(admin.uid, "listBillingRecords", "payments", null, { resultCount: page.length });
+  const items = await Promise.all(page.map(async (paymentDocument) => {
+    const invoiceSnapshot = await db.collection("invoices").doc(paymentDocument.id).get();
+    const payment = serializeValue(paymentDocument.data());
+    const invoice = invoiceSnapshot.exists ? serializeValue(invoiceSnapshot.data()) : {};
+    return {
+      ...payment,
+      id: paymentDocument.id,
+      bookingId: payment.bookingId || paymentDocument.id,
+      invoiceNumber: invoice.invoiceNumber || null,
+      issuedAt: invoice.issuedAt || null
+    };
+  }));
+
+  return {
+    items,
+    nextPageCursor: hasMore ? page.at(-1).id : null
+  };
+});
+
 export const getAdminDashboardStats = onCall(callableOptions, async (request) => {
   const admin = requireAdmin(request.auth);
   const [bookings, pendingPayments, approvedPayments, services, portfolio, siteContent, invoices] =
@@ -595,6 +632,35 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
     invoice,
     payment
   ));
+});
+
+export const adminGetInvoice = onCall(callableOptions, async (request) => {
+  requireAdmin(request.auth);
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+    db.collection("bookings").doc(bookingId).get(),
+    db.collection("payments").doc(bookingId).get(),
+    db.collection("invoices").doc(bookingId).get()
+  ]);
+  if (!bookingSnapshot.exists || !paymentSnapshot.exists || !invoiceSnapshot.exists) {
+    throw new HttpsError("not-found", "The issued invoice was not found.");
+  }
+
+  const booking = bookingSnapshot.data();
+  const payment = paymentSnapshot.data();
+  const invoice = invoiceSnapshot.data();
+  if (
+    invoiceSnapshot.id !== bookingId ||
+    invoice.bookingId !== bookingId ||
+    invoice.paymentId !== paymentSnapshot.id ||
+    payment.bookingId !== bookingId ||
+    invoice.amountPaise !== payment.amountPaise ||
+    invoice.amountPaise !== booking.quote?.totalPaise
+  ) {
+    throw new HttpsError("internal", "The invoice does not match the approved booking payment.");
+  }
+
+  return serializeValue(projectCustomerInvoice(invoiceSnapshot.id, invoice, payment));
 });
 
 export const submitPayment = onCall(callableOptions, async (request) => {

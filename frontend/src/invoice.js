@@ -1,6 +1,9 @@
 import { getBookingAccessToken } from "./booking-access.js";
 
 const bookingId = new URLSearchParams(window.location.search).get("bookingId");
+const query = new URLSearchParams(window.location.search);
+const adminMode = query.get("admin") === "true";
+const printOnLoad = adminMode && query.get("print") === "true";
 const accessToken = bookingId ? getBookingAccessToken(bookingId) : null;
 const loading = document.getElementById("invoice-loading");
 const errorMessage = document.getElementById("invoice-error");
@@ -29,11 +32,13 @@ async function loadInvoice() {
     import("firebase/functions")
   ]);
 
-  const getInvoiceForCustomer = httpsCallable(functions, "getInvoiceForCustomer");
-  const response = await getInvoiceForCustomer({
-    bookingId,
-    ...(accessToken ? { accessToken } : {})
-  });
+  const getInvoice = httpsCallable(
+    functions,
+    adminMode ? "adminGetInvoice" : "getInvoiceForCustomer"
+  );
+  const response = await getInvoice(adminMode
+    ? { bookingId }
+    : { bookingId, ...(accessToken ? { accessToken } : {}) });
   const invoice = response.data;
   const issuedDate = invoice.issuedAt ? new Date(invoice.issuedAt) : null;
   const paymentDate = invoice.payment.paymentTime ? new Date(invoice.payment.paymentTime) : null;
@@ -57,9 +62,16 @@ async function loadInvoice() {
   const confirmationUrl = `thankyou.html?bookingId=${encodeURIComponent(invoice.bookingId)}`;
   document.getElementById("confirmation-link").href = confirmationUrl;
   document.getElementById("back-to-confirmation").href = confirmationUrl;
+  if (adminMode) {
+    document.getElementById("confirmation-link").hidden = true;
+    document.getElementById("back-to-confirmation").hidden = true;
+  }
   loading.hidden = true;
   invoiceDocument.hidden = false;
   invoiceActions.hidden = false;
+  if (printOnLoad) {
+    window.requestAnimationFrame(() => window.print());
+  }
 }
 
 document.getElementById("print-invoice").addEventListener("click", () => window.print());

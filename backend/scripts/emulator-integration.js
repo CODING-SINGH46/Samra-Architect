@@ -285,6 +285,14 @@ try {
     projectLocation: "Test address"
   });
   assert.equal(savedPayment.service, "Ground Plan");
+  const billingBeforeApproval = await admin.call("adminListBillingRecords", { limit: 50 });
+  const pendingBillingRecord = billingBeforeApproval.items.find((item) => item.bookingId === booking.bookingId);
+  assert.equal(pendingBillingRecord.status, "pending_review");
+  assert.equal(pendingBillingRecord.invoiceNumber, null);
+  await expectCallableError(
+    customer.call("adminListBillingRecords", { limit: 50 }),
+    "permission-denied"
+  );
   const adminBookings = await admin.call("adminListDocuments", { collection: "bookings", limit: 50 });
   const savedBooking = adminBookings.items.find((item) => item.id === booking.bookingId);
   assert.equal(savedBooking.payment.status, "pending_review");
@@ -323,6 +331,17 @@ try {
   const adminInvoices = await admin.call("adminListDocuments", { collection: "invoices", limit: 50 });
   const savedInvoice = adminInvoices.items.find((item) => item.bookingId === booking.bookingId);
   assert.equal(savedInvoice.customer.email, identities.customer.email);
+  await expectCallableError(
+    customer.call("adminGetInvoice", { bookingId: booking.bookingId }),
+    "permission-denied"
+  );
+  const adminInvoice = await admin.call("adminGetInvoice", { bookingId: booking.bookingId });
+  assert.equal(adminInvoice.invoiceNumber, invoice.invoiceNumber);
+  assert.equal(adminInvoice.payment.utrNumber, savedPayment.utrNumber);
+  const billingAfterApproval = await admin.call("adminListBillingRecords", { limit: 50 });
+  const issuedBillingRecord = billingAfterApproval.items.find((item) => item.bookingId === booking.bookingId);
+  assert.equal(issuedBillingRecord.invoiceNumber, invoice.invoiceNumber);
+  assert.ok(issuedBillingRecord.issuedAt);
   await expectCallableError(
     otherCustomer.call("getInvoiceForCustomer", {
       bookingId: booking.bookingId,

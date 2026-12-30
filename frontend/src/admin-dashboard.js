@@ -77,6 +77,7 @@ export function startAdminDashboard({ auth, user }) {
   let sendPasswordResetEmail;
   let dashboardStats;
   let listDocuments;
+  let listBillingRecords;
   let getPaymentScreenshot;
   let upsertDocument;
   let deleteDocument;
@@ -100,7 +101,7 @@ export function startAdminDashboard({ auth, user }) {
     return error.message || fallback;
   }
 
-  async function getCallablePage(collection, reset = false) {
+  async function getCallablePage(collection, reset = false, pageCallable = listDocuments, queryCollection = collection) {
     const state = pages.get(collection) || { cursor: null, hasMore: true, items: [] };
     if (reset) {
       state.cursor = null;
@@ -108,8 +109,8 @@ export function startAdminDashboard({ auth, user }) {
       state.items = [];
     }
     if (!state.hasMore) return state.items;
-    const response = await listDocuments({
-      collection,
+    const response = await pageCallable({
+      ...(queryCollection ? { collection: queryCollection } : {}),
       limit: PAGE_SIZE,
       ...(state.cursor ? { cursor: state.cursor } : {})
     });
@@ -205,15 +206,6 @@ export function startAdminDashboard({ auth, user }) {
         { key: "status", label: "Status" },
         { key: "createdAt", label: "Created", format: formatDate }
       ], bookings, (record, cell) => {
-        if (record.payment?.status === "pending_review") {
-          const received = createElement("button", "Payment received", "btn btn-primary btn-small");
-          received.type = "button";
-          received.addEventListener("click", () => decidePayment({
-            ...record.payment,
-            bookingId: record.id
-          }, "approve"));
-          cell.append(received);
-        }
         if (record.status !== "cancelled" && record.status !== "payment_approved") {
           const cancel = createElement("button", "Cancel booking", "btn btn-secondary btn-small");
           cancel.type = "button";
@@ -235,7 +227,7 @@ export function startAdminDashboard({ auth, user }) {
     try {
       await cancelBooking({ bookingId: record.id });
       showMessage("Booking cancelled.");
-      await Promise.all([loadBookings(true), loadPayments(true), loadStats()]);
+      await Promise.all([loadBookings(true), loadInvoices(true), loadStats()]);
     } catch (error) {
       showMessage(callableError(error, "Could not cancel this booking."), true);
     }
@@ -248,7 +240,7 @@ export function startAdminDashboard({ auth, user }) {
     try {
       const response = await deleteBooking({ bookingId: record.id });
       showMessage(response.data.warning || "Booking and related records deleted.");
-      await Promise.all([loadBookings(true), loadPayments(true), loadInvoices(true), loadStats()]);
+      await Promise.all([loadBookings(true), loadInvoices(true), loadStats()]);
     } catch (error) {
       showMessage(callableError(error, "Could not delete this booking."), true);
     }
@@ -309,29 +301,30 @@ export function startAdminDashboard({ auth, user }) {
       showMessage(decision === "approve"
         ? "Payment approved and invoice issued."
         : "Payment rejected. The decision has been recorded.");
-      await Promise.all([loadBookings(true), loadPayments(true), loadInvoices(true), loadStats()]);
+      await Promise.all([loadBookings(true), loadInvoices(true), loadStats()]);
     } catch (error) {
       showMessage(callableError(error, "Could not update payment status."), true);
     }
   }
 
-  async function loadPayments(reset = false) {
-    const container = document.getElementById("payments-table");
+  async function loadInvoices(reset = false) {
+    const container = document.getElementById("invoices-table");
     try {
-      const payments = await getCallablePage("payments", reset);
+      const invoices = await getCallablePage("invoices", reset, listBillingRecords, null);
       makeTable(container, [
+        { key: "invoiceNumber", label: "Invoice number" },
         { key: "bookingId", label: "Booking ID" },
         { key: "customer.name", label: "Customer" },
         { key: "customer.email", label: "Email" },
         { key: "customer.phone", label: "Phone" },
         { key: "customer.projectLocation", label: "Location" },
         { key: "service", label: "Service" },
-        { key: "amountPaise", label: "Amount", format: (value) => formatCurrency(value) },
         { key: "utrNumber", label: "UTR" },
         { key: "paymentTime", label: "Payment time", format: formatDate },
         { key: "status", label: "Status" },
-        { key: "reviewReason", label: "Review reason" }
-      ], payments, (record, cell) => {
+        { key: "amountPaise", label: "Amount", format: (value) => formatCurrency(value) },
+        { key: "issuedAt", label: "Issued", format: formatDate }
+      ], invoices, (record, cell) => {
         if (record.screenshotPath) {
           const screenshotButton = createElement("button", "View screenshot", "btn btn-secondary btn-small");
           screenshotButton.type = "button";
@@ -346,30 +339,70 @@ export function startAdminDashboard({ auth, user }) {
             cell.append(button);
           }
         }
-      });
-    } catch (error) {
-      showMessage(callableError(error, "Could not load payment records."), true);
-    }
-  }
+        if (record.invoiceNumber) {
+          const download = createElement("button", "Download PDF", "btn btn-primary btn-small");
+          download.type = "button";
+          download.title = "Opens the print dialog; choose Save as PDF.";
+          download.addEventListener("click", () => openInvoicePdf(record));
+          cell.append(download);
 
-  async function loadInvoices(reset = false) {
-    const container = document.getElementById("invoices-table");
-    try {
-      const invoices = await getCallablePage("invoices", reset);
-      makeTable(container, [
-        { key: "invoiceNumber", label: "Invoice number" },
-        { key: "bookingId", label: "Booking ID" },
-        { key: "customer.name", label: "Customer" },
-        { key: "customer.email", label: "Email" },
-        { key: "customer.phone", label: "Phone" },
-        { key: "customer.projectLocation", label: "Location" },
-        { key: "service", label: "Service" },
-        { key: "amountPaise", label: "Amount", format: (value) => formatCurrency(value) },
-        { key: "issuedAt", label: "Issued", format: formatDate }
-      ], invoices);
+          const message = buildInvoiceMessage(record);
+          const phone = String(record.customer?.phone || "").replace(/\D/g, "");
+          const whatsappPhone = phone.length === 10
+            ? `91${phone}`
+            : phone.length === 11 && phone.startsWith("0")
+              ? `91${phone.slice(1)}`
+              : phone;
+          if (whatsappPhone) {
+            const whatsapp = createElement("a", "WhatsApp", "btn btn-secondary btn-small");
+            whatsapp.href = `https://wa.me/${whatsappPhone}?text=${encodeURIComponent(message)}`;
+            whatsapp.target = "_blank";
+            whatsapp.rel = "noopener noreferrer";
+            whatsapp.title = "Opens a prefilled message; confirm sending in WhatsApp.";
+            cell.append(whatsapp);
+          }
+
+          if (record.customer?.email) {
+            const subject = `Invoice ${record.invoiceNumber} | Samra Architect`;
+            const gmail = createElement("a", "Gmail", "btn btn-secondary btn-small");
+            gmail.href = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(record.customer.email)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`;
+            gmail.target = "_blank";
+            gmail.rel = "noopener noreferrer";
+            gmail.title = "Opens a prefilled message; confirm sending in Gmail.";
+            cell.append(gmail);
+          }
+        }
+      });
     } catch (error) {
       showMessage(callableError(error, "Could not load issued invoices."), true);
     }
+  }
+
+  function openInvoicePdf(record) {
+    const url = new URL("invoice.html", window.location.href);
+    url.searchParams.set("bookingId", record.bookingId);
+    url.searchParams.set("admin", "true");
+    url.searchParams.set("print", "true");
+    const invoiceWindow = window.open(url.href, "_blank");
+    if (!invoiceWindow) {
+      showMessage("Allow pop-ups to open the invoice PDF print dialog.", true);
+      return;
+    }
+    invoiceWindow.opener = null;
+  }
+
+  function buildInvoiceMessage(invoice) {
+    return [
+      `Hello ${invoice.customer?.name || "Customer"},`,
+      "",
+      `Your Samra Architect invoice ${invoice.invoiceNumber} has been issued.`,
+      `Service: ${invoice.service}`,
+      `Amount paid: ${formatCurrency(invoice.amountPaise)}`,
+      `Booking ID: ${invoice.bookingId}`,
+      `Issued: ${formatDate(invoice.issuedAt)}`,
+      "",
+      "Thank you for choosing Samra Architect."
+    ].join("\n");
   }
 
   function buildField(field, value = undefined) {
@@ -714,7 +747,6 @@ export function startAdminDashboard({ auth, user }) {
     switch (name) {
       case "overview": await loadStats(); break;
       case "bookings": await loadBookings(true); break;
-      case "payments": await loadPayments(true); break;
       case "invoices": await loadInvoices(true); break;
       case "services": await loadManagedCollection("services", true); break;
       case "portfolio": await loadManagedCollection("portfolio", true); break;
@@ -741,7 +773,6 @@ export function startAdminDashboard({ auth, user }) {
       button.disabled = true;
       const collection = button.dataset.loadMore;
       if (collection === "bookings") await loadBookings();
-      else if (collection === "payments") await loadPayments();
       else if (collection === "invoices") await loadInvoices();
       else await loadManagedCollection(collection);
       button.disabled = false;
@@ -776,6 +807,7 @@ export function startAdminDashboard({ auth, user }) {
     sendPasswordResetEmail = authModule.sendPasswordResetEmail;
     dashboardStats = httpsCallable(functions, "getAdminDashboardStats");
     listDocuments = httpsCallable(functions, "adminListDocuments");
+    listBillingRecords = httpsCallable(functions, "adminListBillingRecords");
     getPaymentScreenshot = httpsCallable(functions, "adminGetPaymentScreenshot");
     upsertDocument = httpsCallable(functions, "adminUpsertDocument");
     deleteDocument = httpsCallable(functions, "adminDeleteDocument");
