@@ -24,7 +24,7 @@ test("projects only issued invoice details and approved payment evidence", () =>
     status: "issued"
   }, {
     status: "approved",
-    utrNumber: "123456789012",
+    utrNumber: "NEFT-202612250001",
     utrHash: "private-hash",
     screenshotPath: "private/path",
     paymentTime: issuedAt
@@ -45,7 +45,7 @@ test("projects only issued invoice details and approved payment evidence", () =>
     currency: "INR",
     payment: {
       status: "approved",
-      utrNumber: "123456789012",
+      utrNumber: "NEFT-202612250001",
       paymentTime: issuedAt
     },
     issuedAt

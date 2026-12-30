@@ -35,7 +35,7 @@ const testPassword = `Emulator-${randomUUID()}!`;
 const identities = {};
 const clients = [];
 
-async function createClient(email, password) {
+async function createClient(email, password, signIn = true) {
   const app = initializeApp(
     {
       apiKey: "demo-api-key",
@@ -56,7 +56,7 @@ async function createClient(email, password) {
   connectFirestoreEmulator(db, "127.0.0.1", ports.firestore);
   connectFunctionsEmulator(functions, "127.0.0.1", ports.functions);
   connectStorageEmulator(storage, "127.0.0.1", ports.storage);
-  await signInWithEmailAndPassword(auth, email, password);
+  if (signIn) await signInWithEmailAndPassword(auth, email, password);
 
   return {
     app,
@@ -94,20 +94,18 @@ async function createBooking(customer, serviceId = "ground-plan") {
   });
 }
 
-async function submitPayment(customer, bookingId) {
+async function submitPayment(customer, booking) {
   const screenshotId = randomUUID().replaceAll("-", "");
-  const screenshotPath = `private/paymentScreenshots/${customer.auth.currentUser.uid}/${bookingId}/${screenshotId}.png`;
-  await uploadBytes(ref(customer.storage, screenshotPath), new Uint8Array([137, 80, 78, 71]), {
-    contentType: "image/png"
-  });
+  const screenshotBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   return {
-    screenshotPath,
     result: await customer.call("submitPayment", {
-      bookingId,
+      bookingId: booking.bookingId,
+      accessToken: booking.accessToken,
       utrNumber: randomUtr(),
       paymentDateTime: new Date().toISOString(),
       screenshotId,
-      screenshotExtension: "png"
+      screenshotExtension: "png",
+      screenshotData: Buffer.from(screenshotBytes).toString("base64")
     })
   };
 }
@@ -145,13 +143,64 @@ try {
     active: true,
     sortOrder: 1
   });
-  await adminDb.collection("siteSettings").doc("public").set({ upiId: "samra@example.test" });
+  await adminDb.collection("siteSettings").doc("public").delete();
 
   const [customer, otherCustomer, admin] = await Promise.all([
     createClient(identities.customer.email, testPassword),
     createClient(identities.otherCustomer.email, testPassword),
     createClient(identities.admin.email, testPassword)
   ]);
+  const publicCustomer = await createClient("", "", false);
+
+  const manualBooking = await createBooking(publicCustomer);
+  assert.equal(manualBooking.upiId, null);
+  assert.equal(
+    (await adminDb.collection("payments").doc(manualBooking.bookingId).get()).exists,
+    false,
+    "Opening checkout must not create a payment record."
+  );
+  assert.equal(
+    (await publicCustomer.call("getBookingForCustomer", {
+      bookingId: manualBooking.bookingId,
+      accessToken: manualBooking.accessToken
+    })).status,
+    "awaiting_payment"
+  );
+  await expectCallableError(publicCustomer.call("getBookingForCustomer", {
+    bookingId: manualBooking.bookingId,
+    accessToken: "x".repeat(43)
+  }), "not-found");
+  const manualPayment = await submitPayment(publicCustomer, manualBooking);
+  assert.equal(manualPayment.result.status, "payment_submitted");
+  assert.equal(
+    (await adminDb.collection("payments").doc(manualBooking.bookingId).get()).exists,
+    true,
+    "Submitting payment details must create the payment record."
+  );
+  const cancelled = await admin.call("adminCancelBooking", { bookingId: manualBooking.bookingId });
+  assert.equal(cancelled.status, "cancelled");
+  const cancelledPaymentRecords = await admin.call("adminListDocuments", {
+    collection: "payments",
+    limit: 50
+  });
+  assert.equal(
+    cancelledPaymentRecords.items.find((item) => item.bookingId === manualBooking.bookingId).status,
+    "cancelled"
+  );
+  assert.equal(
+    (await publicCustomer.call("getBookingForCustomer", {
+      bookingId: manualBooking.bookingId,
+      accessToken: manualBooking.accessToken
+    })).status,
+    "cancelled"
+  );
+  const removed = await admin.call("adminDeleteBooking", { bookingId: manualBooking.bookingId });
+  assert.equal(removed.deleted, true);
+  await expectCallableError(publicCustomer.call("getBookingForCustomer", {
+    bookingId: manualBooking.bookingId,
+    accessToken: manualBooking.accessToken
+  }), "not-found");
+  await adminDb.collection("siteSettings").doc("public").set({ upiId: "samra@example.test" });
 
   await expectCallableError(customer.call("verifyAdminAccess"), "permission-denied");
   await expectError(
@@ -170,12 +219,18 @@ try {
     "invalid-argument"
   );
 
-  const booking = await createBooking(customer);
+  const booking = await createBooking(publicCustomer);
   assert.equal(booking.quote.totalPaise, 249900);
   assert.equal(booking.upiId, "samra@example.test");
-  assert.equal((await customer.call("getBookingForCustomer", { bookingId: booking.bookingId })).status, "awaiting_payment");
+  assert.equal((await publicCustomer.call("getBookingForCustomer", {
+    bookingId: booking.bookingId,
+    accessToken: booking.accessToken
+  })).status, "awaiting_payment");
   await expectCallableError(
-    otherCustomer.call("getBookingForCustomer", { bookingId: booking.bookingId }),
+    otherCustomer.call("getBookingForCustomer", {
+      bookingId: booking.bookingId,
+      accessToken: `${booking.accessToken[0] === "a" ? "b" : "a"}${booking.accessToken.slice(1)}`
+    }),
     "not-found"
   );
   await expectError(
@@ -200,14 +255,30 @@ try {
     "storage/unauthorized"
   );
 
-  const payment = await submitPayment(customer, booking.bookingId);
+  const payment = await submitPayment(publicCustomer, booking);
   assert.equal(payment.result.status, "payment_submitted");
   assert.equal(payment.result.alreadySubmitted, false);
+  const adminPayments = await admin.call("adminListDocuments", { collection: "payments", limit: 50 });
+  const savedPayment = adminPayments.items.find((item) => item.bookingId === booking.bookingId);
+  assert.deepEqual(savedPayment.customer, {
+    name: "Emulator Customer",
+    email: identities.customer.email,
+    phone: "9876543210",
+    projectLocation: "Test address"
+  });
+  assert.equal(savedPayment.service, "Ground Plan");
+  const adminBookings = await admin.call("adminListDocuments", { collection: "bookings", limit: 50 });
+  const savedBooking = adminBookings.items.find((item) => item.id === booking.bookingId);
+  assert.equal(savedBooking.payment.status, "pending_review");
+  assert.equal(savedBooking.payment.utrNumber, savedPayment.utrNumber);
   await expectError(
-    getBytes(ref(customer.storage, payment.screenshotPath)),
+    getBytes(ref(customer.storage, savedPayment.screenshotPath)),
     "storage/unauthorized"
   );
-  assert.equal((await customer.call("getBookingForCustomer", { bookingId: booking.bookingId })).invoiceAvailable, false);
+  assert.equal((await publicCustomer.call("getBookingForCustomer", {
+    bookingId: booking.bookingId,
+    accessToken: booking.accessToken
+  })).invoiceAvailable, false);
 
   const approved = await admin.call("adminReviewPayment", {
     bookingId: booking.bookingId,
@@ -215,20 +286,29 @@ try {
   });
   assert.equal(approved.paymentStatus, "approved");
   assert.ok(approved.invoiceId);
-  const invoice = await customer.call("getInvoiceForCustomer", { bookingId: booking.bookingId });
+  const invoice = await publicCustomer.call("getInvoiceForCustomer", {
+    bookingId: booking.bookingId,
+    accessToken: booking.accessToken
+  });
   assert.equal(invoice.amountPaise, booking.quote.totalPaise);
   assert.equal(invoice.bookingId, booking.bookingId);
+  const adminInvoices = await admin.call("adminListDocuments", { collection: "invoices", limit: 50 });
+  const savedInvoice = adminInvoices.items.find((item) => item.bookingId === booking.bookingId);
+  assert.equal(savedInvoice.customer.email, identities.customer.email);
   await expectCallableError(
-    otherCustomer.call("getInvoiceForCustomer", { bookingId: booking.bookingId }),
+    otherCustomer.call("getInvoiceForCustomer", {
+      bookingId: booking.bookingId,
+      accessToken: `${booking.accessToken[0] === "a" ? "b" : "a"}${booking.accessToken.slice(1)}`
+    }),
     "not-found"
   );
   assert.deepEqual(
-    new Uint8Array(await getBytes(ref(admin.storage, payment.screenshotPath))),
-    new Uint8Array([137, 80, 78, 71])
+    new Uint8Array(await getBytes(ref(admin.storage, savedPayment.screenshotPath))),
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
   );
 
-  const rejectedBooking = await createBooking(customer);
-  await submitPayment(customer, rejectedBooking.bookingId);
+  const rejectedBooking = await createBooking(publicCustomer);
+  await submitPayment(publicCustomer, rejectedBooking);
   const rejected = await admin.call("adminReviewPayment", {
     bookingId: rejectedBooking.bookingId,
     decision: "reject",
@@ -237,7 +317,10 @@ try {
   assert.equal(rejected.paymentStatus, "rejected");
   assert.equal(rejected.invoiceId, null);
   await expectCallableError(
-    customer.call("getInvoiceForCustomer", { bookingId: rejectedBooking.bookingId }),
+    publicCustomer.call("getInvoiceForCustomer", {
+      bookingId: rejectedBooking.bookingId,
+      accessToken: rejectedBooking.accessToken
+    }),
     "failed-precondition"
   );
   await expectCallableError(
@@ -248,7 +331,7 @@ try {
     "permission-denied"
   );
 
-  console.log("Firebase emulator integration checks passed: rules, ownership, bookings, payments, admin review, and invoices.");
+  console.log("Firebase emulator integration checks passed: public booking tokens, payments, admin cancellation/deletion, review, and invoices.");
 } finally {
   await Promise.all(clients.map((client) => deleteApp(client)));
   await deleteAdminApp(adminApp);

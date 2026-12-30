@@ -1,6 +1,8 @@
 import QRCode from "qrcode";
+import { getBookingAccessToken } from "./booking-access.js";
 
 const bookingId = new URLSearchParams(window.location.search).get("bookingId");
+const accessToken = bookingId ? getBookingAccessToken(bookingId) : null;
 const form = document.getElementById("utrForm");
 const errorMessage = document.getElementById("paymentError");
 const submitButton = document.getElementById("submitPayment");
@@ -22,16 +24,18 @@ const allowedTypes = new Map([
   ["application/pdf", "pdf"]
 ]);
 
+function toLocalDateTimeValue(date) {
+  const roundedDate = new Date(Math.ceil(date.getTime() / 60000) * 60000);
+  return new Date(
+    roundedDate.getTime() - roundedDate.getTimezoneOffset() * 60000
+  ).toISOString().slice(0, 16);
+}
+
 let checkout;
 let uploadedScreenshot;
 let previewUrl;
-let auth;
-let storage;
 let getBookingForCustomer;
 let submitPayment;
-let signInAnonymously;
-let createStorageReference;
-let uploadScreenshot;
 submitButton.disabled = true;
 
 function showError(message) {
@@ -57,27 +61,17 @@ async function loadCheckout() {
   if (!bookingId || !/^[A-Za-z0-9_-]{20}$/.test(bookingId)) {
     throw new Error("A valid booking reference is required. Please start from the booking page.");
   }
-  const [
-    { auth: firebaseAuth, functions, storage: firebaseStorage },
-    { signInAnonymously: anonymousSignIn },
-    { httpsCallable },
-    { ref, uploadBytes }
-  ] = await Promise.all([
+  const [{ functions }, { httpsCallable }] = await Promise.all([
     import("./firebase.js"),
-    import("firebase/auth"),
-    import("firebase/functions"),
-    import("firebase/storage")
+    import("firebase/functions")
   ]);
-  auth = firebaseAuth;
-  storage = firebaseStorage;
-  signInAnonymously = anonymousSignIn;
-  createStorageReference = ref;
-  uploadScreenshot = uploadBytes;
   getBookingForCustomer = httpsCallable(functions, "getBookingForCustomer");
   submitPayment = httpsCallable(functions, "submitPayment");
-  if (!auth.currentUser) await signInAnonymously(auth);
 
-  const response = await getBookingForCustomer({ bookingId });
+  const response = await getBookingForCustomer({
+    bookingId,
+    ...(accessToken ? { accessToken } : {})
+  });
   checkout = response.data;
   const { quote, status } = checkout;
   document.getElementById("orderService").textContent = quote.serviceName;
@@ -103,24 +97,38 @@ async function loadCheckout() {
     return;
   }
 
-  if (!checkout.upiId) throw new Error("Online payment is not available for this booking. Please contact us.");
-
-  const upiParameters = new URLSearchParams({
-    pa: checkout.upiId,
-    pn: "Samra Architect",
-    am: (quote.totalPaise / 100).toFixed(2),
-    cu: "INR",
-    tn: `Booking ${checkout.bookingId}`
-  });
-  await QRCode.toCanvas(
-    document.getElementById("qrcode"),
-    `upi://pay?${upiParameters}`,
-    { width: 200, margin: 1, color: { dark: "#000000", light: "#FFFFFF" } }
-  );
+  if (checkout.upiId) {
+    const upiParameters = new URLSearchParams({
+      pa: checkout.upiId,
+      pn: "Samra Architect",
+      am: (quote.totalPaise / 100).toFixed(2),
+      cu: "INR",
+      tn: `Booking ${checkout.bookingId}`
+    });
+    await QRCode.toCanvas(
+      document.getElementById("qrcode"),
+      `upi://pay?${upiParameters}`,
+      { width: 200, margin: 1, color: { dark: "#000000", light: "#FFFFFF" } }
+    );
+  } else {
+    document.querySelector(".qr-container").hidden = true;
+    document.querySelector(".upi-id-section").hidden = true;
+    document.getElementById("payment-method-title").textContent = "Manual payment";
+    document.getElementById("payment-method-description").textContent =
+      "Contact Samra Architect for bank or UPI transfer details, then submit your payment proof below.";
+    document.getElementById("manual-payment-help").hidden = false;
+    document.getElementById("payment-instructions").hidden = true;
+  }
+  const paymentDateTime = document.getElementById("paymentDateTime");
   const now = new Date();
-  document.getElementById("paymentDateTime").value = new Date(
-    now.getTime() - now.getTimezoneOffset() * 60000
-  ).toISOString().slice(0, 16);
+  const bookingCreatedAt = checkout.createdAt ? new Date(checkout.createdAt) : null;
+  const earliestPaymentTime = bookingCreatedAt && Number.isFinite(bookingCreatedAt.getTime())
+    ? bookingCreatedAt
+    : now;
+  paymentDateTime.min = toLocalDateTimeValue(earliestPaymentTime);
+  paymentDateTime.value = toLocalDateTimeValue(
+    now > earliestPaymentTime ? now : earliestPaymentTime
+  );
   submitButton.disabled = false;
 }
 
@@ -176,10 +184,17 @@ form.addEventListener("submit", async (event) => {
     if (!uploadedScreenshot || uploadedScreenshot.file !== file) {
       const extension = allowedTypes.get(file.type);
       const screenshotId = crypto.randomUUID().replaceAll("-", "");
-      const path = `private/paymentScreenshots/${auth.currentUser.uid}/${checkout.bookingId}/${screenshotId}.${extension}`;
-      const screenshotRef = createStorageReference(storage, path);
-      await uploadScreenshot(screenshotRef, file, { contentType: file.type });
-      uploadedScreenshot = { file, screenshotId, extension };
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+      }
+      uploadedScreenshot = {
+        file,
+        screenshotId,
+        extension,
+        data: btoa(binary)
+      };
     }
 
     const paymentDateTime = new Date(document.getElementById("paymentDateTime").value);
@@ -188,10 +203,12 @@ form.addEventListener("submit", async (event) => {
     }
     await submitPayment({
       bookingId: checkout.bookingId,
+      ...(accessToken ? { accessToken } : {}),
       utrNumber: document.getElementById("utrNumber").value.trim(),
       paymentDateTime: paymentDateTime.toISOString(),
       screenshotId: uploadedScreenshot.screenshotId,
-      screenshotExtension: uploadedScreenshot.extension
+      screenshotExtension: uploadedScreenshot.extension,
+      screenshotData: uploadedScreenshot.data
     });
     window.location.assign(`thankyou.html?bookingId=${encodeURIComponent(checkout.bookingId)}`);
   } catch (error) {
@@ -208,7 +225,7 @@ form.addEventListener("submit", async (event) => {
 });
 
 document.getElementById("utrNumber").addEventListener("input", (event) => {
-  event.target.value = event.target.value.replace(/\D/g, "").slice(0, 12);
+  event.target.value = event.target.value.replace(/[^A-Za-z0-9/_-]/g, "").slice(0, 35);
 });
 
 loadCheckout().catch((error) => {

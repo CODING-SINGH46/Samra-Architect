@@ -3,12 +3,26 @@ import test from "node:test";
 import { HttpsError } from "firebase-functions/v2/https";
 import {
   calculateQuote,
+  createBookingAccessToken,
+  hasBookingAccess,
+  hashBookingAccessToken,
   hashUtr,
   validateBookingId,
   validateBookingInput,
   validatePaymentInput,
   validateScreenshotMetadata
 } from "../booking-validation.js";
+
+test("public booking access tokens are secret, scoped to a booking, and securely verifiable", () => {
+  const token = createBookingAccessToken();
+  const booking = { accessTokenHash: hashBookingAccessToken(token).toString("hex") };
+  const wrongToken = `${token[0] === "a" ? "b" : "a"}${token.slice(1)}`;
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(hasBookingAccess(booking, token), true);
+  assert.equal(hasBookingAccess(booking, wrongToken), false);
+  assert.equal(hasBookingAccess(booking, undefined), false);
+  assert.equal(hasBookingAccess({ ownerUid: "legacy-user" }, undefined, { uid: "legacy-user" }), true);
+});
 
 test("validates booking fields and normalizes customer contact details", () => {
   assert.deepEqual(
@@ -63,15 +77,41 @@ test("validates booking references and payment evidence", () => {
   const bookingId = "a".repeat(20);
   assert.equal(validateBookingId(bookingId), bookingId);
   assert.throws(() => validateBookingId("short"), HttpsError);
+  const screenshotData = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
 
   const payment = validatePaymentInput({
     bookingId,
+    accessToken: "a".repeat(43),
     utrNumber: "123456789012",
     paymentDateTime: new Date().toISOString(),
     screenshotId: "b".repeat(32),
-    screenshotExtension: "png"
+    screenshotExtension: "png",
+    screenshotData
   });
   assert.equal(payment.utrNumber, "123456789012");
+  assert.equal(payment.accessToken, "a".repeat(43));
+  assert.equal(
+    validatePaymentInput({
+      bookingId,
+      utrNumber: "NEFT-202612250001",
+      paymentDateTime: new Date().toISOString(),
+      screenshotId: "c".repeat(32),
+      screenshotExtension: "png",
+      screenshotData
+    }).utrNumber,
+    "NEFT-202612250001"
+  );
+  assert.throws(
+    () => validatePaymentInput({
+      bookingId,
+      utrNumber: "short",
+      paymentDateTime: new Date().toISOString(),
+      screenshotId: "d".repeat(32),
+      screenshotExtension: "png",
+      screenshotData
+    }),
+    HttpsError
+  );
   assert.ok(payment.paymentTime instanceof Date);
   assert.deepEqual(
     validateScreenshotMetadata({ size: "1024", contentType: "image/png" }, "png"),
@@ -81,9 +121,21 @@ test("validates booking references and payment evidence", () => {
     () => validateScreenshotMetadata({ size: 6 * 1024 * 1024, contentType: "image/png" }, "png"),
     (error) => error instanceof HttpsError && error.code === "invalid-argument"
   );
+  assert.throws(
+    () => validatePaymentInput({
+      bookingId,
+      utrNumber: "123456789012",
+      paymentDateTime: new Date().toISOString(),
+      screenshotId: "e".repeat(32),
+      screenshotExtension: "png",
+      screenshotData: Buffer.from("not a PNG").toString("base64")
+    }),
+    HttpsError
+  );
 });
 
 test("hashes UTR values deterministically without storing them as deduplication keys", () => {
   assert.equal(hashUtr("123456789012"), hashUtr("123456789012"));
+  assert.equal(hashUtr("neft-202612250001"), hashUtr("NEFT-202612250001"));
   assert.notEqual(hashUtr("123456789012"), hashUtr("123456789013"));
 });

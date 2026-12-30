@@ -1,4 +1,7 @@
+import { getBookingAccessToken } from "./booking-access.js";
+
 const bookingId = new URLSearchParams(window.location.search).get("bookingId");
+const accessToken = bookingId ? getBookingAccessToken(bookingId) : null;
 const statusMessage = document.getElementById("confirmationStatus");
 const errorMessage = document.getElementById("confirmationError");
 const invoiceLink = document.getElementById("invoice-link");
@@ -22,15 +25,16 @@ async function loadBooking() {
     throw new Error("A valid booking reference is required. Please return to the booking page.");
   }
 
-  const [{ auth, functions }, { signInAnonymously }, { httpsCallable }] = await Promise.all([
+  const [{ functions }, { httpsCallable }] = await Promise.all([
     import("./firebase.js"),
-    import("firebase/auth"),
     import("firebase/functions")
   ]);
-  if (!auth.currentUser) await signInAnonymously(auth);
 
   const getBookingForCustomer = httpsCallable(functions, "getBookingForCustomer");
-  const response = await getBookingForCustomer({ bookingId });
+  const response = await getBookingForCustomer({
+    bookingId,
+    ...(accessToken ? { accessToken } : {})
+  });
   const booking = response.data;
   setText("bookingId", booking.bookingId);
   setText("serviceName", booking.quote.serviceName);

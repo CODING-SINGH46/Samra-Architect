@@ -1,4 +1,7 @@
+import { getBookingAccessToken } from "./booking-access.js";
+
 const bookingId = new URLSearchParams(window.location.search).get("bookingId");
+const accessToken = bookingId ? getBookingAccessToken(bookingId) : null;
 const loading = document.getElementById("invoice-loading");
 const errorMessage = document.getElementById("invoice-error");
 const invoiceDocument = document.getElementById("invoice-document");
@@ -21,15 +24,16 @@ async function loadInvoice() {
   if (!bookingId || !/^[A-Za-z0-9_-]{20}$/.test(bookingId)) {
     throw new Error("A valid booking reference is required to retrieve this invoice.");
   }
-  const [{ auth, functions }, { signInAnonymously }, { httpsCallable }] = await Promise.all([
+  const [{ functions }, { httpsCallable }] = await Promise.all([
     import("./firebase.js"),
-    import("firebase/auth"),
     import("firebase/functions")
   ]);
-  if (!auth.currentUser) await signInAnonymously(auth);
 
   const getInvoiceForCustomer = httpsCallable(functions, "getInvoiceForCustomer");
-  const response = await getInvoiceForCustomer({ bookingId });
+  const response = await getInvoiceForCustomer({
+    bookingId,
+    ...(accessToken ? { accessToken } : {})
+  });
   const invoice = response.data;
   const issuedDate = invoice.issuedAt ? new Date(invoice.issuedAt) : null;
   const paymentDate = invoice.payment.paymentTime ? new Date(invoice.payment.paymentTime) : null;

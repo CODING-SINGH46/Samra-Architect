@@ -81,6 +81,8 @@ export function startAdminDashboard({ auth, user }) {
   let upsertDocument;
   let deleteDocument;
   let reviewPayment;
+  let cancelBooking;
+  let deleteBooking;
   const pages = new Map();
   const loadedPanels = new Set();
   let currentSettings = {};
@@ -197,11 +199,58 @@ export function startAdminDashboard({ auth, user }) {
         { key: "customer.projectLocation", label: "Location" },
         { key: "quote.serviceName", label: "Service" },
         { key: "quote.totalPaise", label: "Quote", format: (value) => formatCurrency(value) },
+        { key: "payment.status", label: "Payment status" },
+        { key: "payment.utrNumber", label: "UTR/reference" },
+        { key: "payment.paymentTime", label: "Payment time", format: formatDate },
         { key: "status", label: "Status" },
         { key: "createdAt", label: "Created", format: formatDate }
-      ], bookings);
+      ], bookings, (record, cell) => {
+        if (record.payment?.status === "pending_review") {
+          const received = createElement("button", "Payment received", "btn btn-primary btn-small");
+          received.type = "button";
+          received.addEventListener("click", () => decidePayment({
+            ...record.payment,
+            bookingId: record.id
+          }, "approve"));
+          cell.append(received);
+        }
+        if (record.status !== "cancelled" && record.status !== "payment_approved") {
+          const cancel = createElement("button", "Cancel booking", "btn btn-secondary btn-small");
+          cancel.type = "button";
+          cancel.addEventListener("click", () => cancelBookingRecord(record));
+          cell.append(cancel);
+        }
+        const remove = createElement("button", "Delete", "btn btn-danger btn-small");
+        remove.type = "button";
+        remove.addEventListener("click", () => deleteBookingRecord(record));
+        cell.append(remove);
+      });
     } catch (error) {
       showMessage(callableError(error, "Could not load bookings."), true);
+    }
+  }
+
+  async function cancelBookingRecord(record) {
+    if (!window.confirm(`Cancel booking ${record.id} for ${record.customer?.name || "this customer"}?`)) return;
+    try {
+      await cancelBooking({ bookingId: record.id });
+      showMessage("Booking cancelled.");
+      await Promise.all([loadBookings(true), loadPayments(true), loadStats()]);
+    } catch (error) {
+      showMessage(callableError(error, "Could not cancel this booking."), true);
+    }
+  }
+
+  async function deleteBookingRecord(record) {
+    if (!window.confirm(
+      `Permanently delete booking ${record.id}, its payment record, invoice, and payment screenshot if present? This cannot be undone.`
+    )) return;
+    try {
+      const response = await deleteBooking({ bookingId: record.id });
+      showMessage(response.data.warning || "Booking and related records deleted.");
+      await Promise.all([loadBookings(true), loadPayments(true), loadInvoices(true), loadStats()]);
+    } catch (error) {
+      showMessage(callableError(error, "Could not delete this booking."), true);
     }
   }
 
@@ -236,7 +285,9 @@ export function startAdminDashboard({ auth, user }) {
 
   async function decidePayment(record, decision) {
     let reason = "";
-    if (decision === "approve" && !window.confirm(`Approve payment for booking ${record.bookingId}?`)) return;
+    if (decision === "approve" && !window.confirm(
+      `Mark payment as received and issue an invoice for booking ${record.bookingId}?`
+    )) return;
     if (decision === "reject") {
       reason = window.prompt("Enter a reason for rejecting this payment:");
       if (reason === null) return;
@@ -252,7 +303,7 @@ export function startAdminDashboard({ auth, user }) {
       showMessage(decision === "approve"
         ? "Payment approved and invoice issued."
         : "Payment rejected. The decision has been recorded.");
-      await Promise.all([loadPayments(true), loadStats()]);
+      await Promise.all([loadBookings(true), loadPayments(true), loadInvoices(true), loadStats()]);
     } catch (error) {
       showMessage(callableError(error, "Could not update payment status."), true);
     }
@@ -264,6 +315,11 @@ export function startAdminDashboard({ auth, user }) {
       const payments = await getCallablePage("payments", reset);
       makeTable(container, [
         { key: "bookingId", label: "Booking ID" },
+        { key: "customer.name", label: "Customer" },
+        { key: "customer.email", label: "Email" },
+        { key: "customer.phone", label: "Phone" },
+        { key: "customer.projectLocation", label: "Location" },
+        { key: "service", label: "Service" },
         { key: "amountPaise", label: "Amount", format: (value) => formatCurrency(value) },
         { key: "utrNumber", label: "UTR" },
         { key: "paymentTime", label: "Payment time", format: formatDate },
@@ -298,6 +354,9 @@ export function startAdminDashboard({ auth, user }) {
         { key: "invoiceNumber", label: "Invoice number" },
         { key: "bookingId", label: "Booking ID" },
         { key: "customer.name", label: "Customer" },
+        { key: "customer.email", label: "Email" },
+        { key: "customer.phone", label: "Phone" },
+        { key: "customer.projectLocation", label: "Location" },
         { key: "service", label: "Service" },
         { key: "amountPaise", label: "Amount", format: (value) => formatCurrency(value) },
         { key: "issuedAt", label: "Issued", format: formatDate }
@@ -604,7 +663,7 @@ export function startAdminDashboard({ auth, user }) {
       { name: "contactEmail", label: "Contact email", type: "email", maxLength: 254 },
       { name: "contactPhone", label: "Contact phone", maxLength: 40 },
       { name: "address", label: "Business address", type: "textarea", maxLength: 500 },
-      { name: "upiId", label: "Public UPI ID", required: true, maxLength: 100 }
+      { name: "upiId", label: "Public UPI ID (optional)", maxLength: 100 }
     ];
     for (const field of fields) form.append(buildField(field, currentSettings[field.name]));
     const formMessage = createElement("p", "", "admin-form-message");
@@ -621,7 +680,7 @@ export function startAdminDashboard({ auth, user }) {
         const data = Object.fromEntries(fields.map((field) => {
           const value = form.elements.namedItem(field.name).value.trim();
           return [field.name, value];
-        }).filter(([name, value]) => value || ["siteName", "upiId"].includes(name)));
+        }).filter(([name, value]) => value || name === "siteName"));
         await upsertDocument({ collection: "siteSettings", documentId: "public", data });
         currentSettings = data;
         showMessage("Website settings saved.");
@@ -715,6 +774,8 @@ export function startAdminDashboard({ auth, user }) {
     upsertDocument = httpsCallable(functions, "adminUpsertDocument");
     deleteDocument = httpsCallable(functions, "adminDeleteDocument");
     reviewPayment = httpsCallable(functions, "adminReviewPayment");
+    cancelBooking = httpsCallable(functions, "adminCancelBooking");
+    deleteBooking = httpsCallable(functions, "adminDeleteBooking");
     return activatePanel("overview");
   }).catch((error) => {
     showMessage(callableError(error, "Could not initialize admin management."), true);

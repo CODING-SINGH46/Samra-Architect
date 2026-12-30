@@ -19,8 +19,6 @@ const currency = new Intl.NumberFormat("en-IN", {
 
 let services = [];
 let createBooking;
-let auth;
-let signInAnonymously;
 
 function showError(message) {
   errorMessage.textContent = message;
@@ -79,13 +77,10 @@ function populateServices() {
 
 async function initializeBooking() {
   try {
-    const [{ auth: firebaseAuth, functions }, { signInAnonymously: anonymousSignIn }, { httpsCallable }] = await Promise.all([
+    const [{ functions }, { httpsCallable }] = await Promise.all([
       import("./firebase.js"),
-      import("firebase/auth"),
       import("firebase/functions")
     ]);
-    auth = firebaseAuth;
-    signInAnonymously = anonymousSignIn;
     const getPublicSiteData = httpsCallable(functions, "getPublicSiteData");
     createBooking = httpsCallable(functions, "createBooking");
     const response = await getPublicSiteData();
@@ -140,10 +135,6 @@ form.addEventListener("submit", async (event) => {
 
   submitButton.disabled = true;
   try {
-    if (!auth.currentUser) {
-      await signInAnonymously(auth);
-    }
-
     const payload = {
       name: document.getElementById("name").value.trim(),
       email: document.getElementById("email").value.trim(),
@@ -159,6 +150,7 @@ form.addEventListener("submit", async (event) => {
     const response = await createBooking(payload);
     const next = new URL("payment.html", window.location.href);
     next.searchParams.set("bookingId", response.data.bookingId);
+    next.searchParams.set("accessToken", response.data.accessToken);
     window.location.assign(next);
   } catch (error) {
     console.error("Booking creation failed.", error);

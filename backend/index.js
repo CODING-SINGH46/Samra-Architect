@@ -15,11 +15,14 @@ import {
 } from "./validation.js";
 import {
   calculateQuote,
+  createBookingAccessToken,
+  decodePaymentScreenshot,
+  hasBookingAccess,
+  hashBookingAccessToken,
   hashUtr,
   validateBookingId,
   validateBookingInput,
   validatePaymentInput,
-  validateScreenshotMetadata
 } from "./booking-validation.js";
 
 const app = getApps().length ? getApps()[0] : initializeApp();
@@ -81,9 +84,23 @@ export const adminListDocuments = onCall(callableOptions, async (request) => {
   const hasMore = snapshot.docs.length > limit;
   const page = snapshot.docs.slice(0, limit);
   await writeAuditLog(admin.uid, "list", collectionName, null, { resultCount: page.length });
+  const items = await Promise.all(page.map(async (document) => {
+    const item = { ...serializeValue(document.data()), id: document.id };
+    if (collectionName === "bookings") {
+      const payment = await db.collection("payments").doc(document.id).get();
+      item.payment = payment.exists
+        ? {
+            status: payment.get("status"),
+            utrNumber: payment.get("utrNumber"),
+            paymentTime: serializeValue(payment.get("paymentTime"))
+          }
+        : null;
+    }
+    return item;
+  }));
 
   return {
-    items: page.map((document) => ({ ...serializeValue(document.data()), id: document.id })),
+    items,
     nextPageCursor: hasMore ? page.at(-1).id : null
   };
 });
@@ -146,6 +163,11 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
     });
     transaction.update(bookingRef, {
       status: approved ? "payment_approved" : "payment_rejected",
+      payment: {
+        status: approved ? "approved" : "rejected",
+        utrNumber: payment.utrNumber,
+        paymentTime: payment.paymentTime
+      },
       updatedAt: now
     });
 
@@ -184,6 +206,108 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
       invoiceId: approved ? invoiceRef.id : null
     };
   });
+});
+
+export const adminCancelBooking = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const bookingRef = db.collection("bookings").doc(bookingId);
+  const paymentRef = db.collection("payments").doc(bookingId);
+  const auditRef = db.collection("adminLogs").doc();
+
+  await db.runTransaction(async (transaction) => {
+    const [bookingSnapshot, paymentSnapshot] = await Promise.all([
+      transaction.get(bookingRef),
+      transaction.get(paymentRef)
+    ]);
+    if (!bookingSnapshot.exists) {
+      throw new HttpsError("not-found", "The booking was not found.");
+    }
+    if (bookingSnapshot.get("status") === "payment_approved") {
+      throw new HttpsError("failed-precondition", "An approved booking cannot be cancelled.");
+    }
+    if (bookingSnapshot.get("status") === "cancelled") {
+      throw new HttpsError("failed-precondition", "This booking is already cancelled.");
+    }
+
+    const now = FieldValue.serverTimestamp();
+    transaction.update(bookingRef, {
+      status: "cancelled",
+      ...(bookingSnapshot.get("payment")
+        ? { "payment.status": "cancelled" }
+        : {}),
+      updatedAt: now
+    });
+    if (paymentSnapshot.exists && paymentSnapshot.get("status") === "pending_review") {
+      transaction.update(paymentRef, {
+        status: "cancelled",
+        reviewReason: "Booking cancelled by administrator.",
+        reviewedBy: admin.uid,
+        reviewedAt: now,
+        updatedAt: now
+      });
+    }
+    transaction.create(auditRef, {
+      actorUid: admin.uid,
+      action: "cancelBooking",
+      collection: "bookings",
+      documentId: bookingId,
+      metadata: { previousStatus: bookingSnapshot.get("status") },
+      createdAt: now
+    });
+  });
+
+  return { bookingId, status: "cancelled" };
+});
+
+export const adminDeleteBooking = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const bookingRef = db.collection("bookings").doc(bookingId);
+  const paymentRef = db.collection("payments").doc(bookingId);
+  const invoiceRef = db.collection("invoices").doc(bookingId);
+  const auditRef = db.collection("adminLogs").doc();
+  let screenshotPath;
+
+  await db.runTransaction(async (transaction) => {
+    const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+      transaction.get(bookingRef),
+      transaction.get(paymentRef),
+      transaction.get(invoiceRef)
+    ]);
+    if (!bookingSnapshot.exists) {
+      throw new HttpsError("not-found", "The booking was not found.");
+    }
+
+    screenshotPath = paymentSnapshot.exists ? paymentSnapshot.get("screenshotPath") : null;
+    transaction.delete(bookingRef);
+    if (paymentSnapshot.exists) transaction.delete(paymentRef);
+    if (invoiceSnapshot.exists) transaction.delete(invoiceRef);
+    transaction.create(auditRef, {
+      actorUid: admin.uid,
+      action: "deleteBooking",
+      collection: "bookings",
+      documentId: bookingId,
+      metadata: {
+        hadPayment: paymentSnapshot.exists,
+        hadInvoice: invoiceSnapshot.exists
+      },
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+
+  let screenshotCleanupWarning;
+  if (screenshotPath) {
+    try {
+      await getStorage(app).bucket(storageBucketName.value()).file(screenshotPath)
+        .delete({ ignoreNotFound: true });
+    } catch (error) {
+      console.error("Booking was deleted but its payment screenshot could not be removed.", error);
+      screenshotCleanupWarning = "Booking records were deleted, but the payment screenshot could not be removed.";
+    }
+  }
+
+  return { bookingId, deleted: true, ...(screenshotCleanupWarning ? { warning: screenshotCleanupWarning } : {}) };
 });
 
 export const adminUpsertDocument = onCall(callableOptions, async (request) => {
@@ -282,14 +406,12 @@ export const getPublicSiteData = onCall(callableOptions, async () => {
 });
 
 export const createBooking = onCall(callableOptions, async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "A customer session is required.");
-  }
   const input = validateBookingInput(request.data);
   const serviceRef = db.collection("services").doc(input.serviceId);
   const settingsRef = db.collection("siteSettings").doc("public");
   const bookingRef = db.collection("bookings").doc();
   const auditRef = db.collection("adminLogs").doc();
+  const accessToken = createBookingAccessToken();
 
   const booking = await db.runTransaction(async (transaction) => {
     const [serviceSnapshot, settingsSnapshot] = await Promise.all([
@@ -307,15 +429,8 @@ export const createBooking = onCall(callableOptions, async (request) => {
       ? validatePublicSiteSettings(settingsSnapshot.data())
       : {};
 
-    if (
-      typeof publicSettings.upiId !== "string" ||
-      !/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+$/.test(publicSettings.upiId)
-    ) {
-      throw new HttpsError("failed-precondition", "Online payment is not configured. Please contact the business.");
-    }
-
     transaction.create(bookingRef, {
-      ownerUid: request.auth.uid,
+      accessTokenHash: hashBookingAccessToken(accessToken).toString("hex"),
       customer: {
         name: input.name,
         email: input.email,
@@ -330,7 +445,7 @@ export const createBooking = onCall(callableOptions, async (request) => {
     });
 
     transaction.create(auditRef, {
-      actorUid: request.auth.uid,
+      actorUid: request.auth?.uid || "public",
       action: "customerBookingCreated",
       collection: "bookings",
       documentId: bookingRef.id,
@@ -338,16 +453,18 @@ export const createBooking = onCall(callableOptions, async (request) => {
       createdAt: FieldValue.serverTimestamp()
     });
 
-    return { bookingId: bookingRef.id, quote, upiId: publicSettings.upiId };
+    return {
+      bookingId: bookingRef.id,
+      accessToken,
+      quote,
+      upiId: publicSettings.upiId ?? null
+    };
   });
 
   return booking;
 });
 
 export const getBookingForCustomer = onCall(callableOptions, async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "A customer session is required.");
-  }
   const bookingId = validateBookingId(request.data?.bookingId);
   const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
     db.collection("bookings").doc(bookingId).get(),
@@ -355,7 +472,8 @@ export const getBookingForCustomer = onCall(callableOptions, async (request) => 
     db.collection("invoices").doc(bookingId).get()
   ]);
 
-  if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== request.auth.uid) {
+  if (!bookingSnapshot.exists ||
+      !hasBookingAccess(bookingSnapshot.data(), request.data?.accessToken, request.auth)) {
     throw new HttpsError("not-found", "Booking was not found.");
   }
 
@@ -387,9 +505,6 @@ export const getBookingForCustomer = onCall(callableOptions, async (request) => 
 });
 
 export const getInvoiceForCustomer = onCall(callableOptions, async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "A customer session is required.");
-  }
   const bookingId = validateBookingId(request.data?.bookingId);
   const bookingRef = db.collection("bookings").doc(bookingId);
   const paymentRef = db.collection("payments").doc(bookingId);
@@ -399,7 +514,8 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
     paymentRef.get(),
     invoiceRef.get()
   ]);
-  if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== request.auth.uid) {
+  if (!bookingSnapshot.exists ||
+      !hasBookingAccess(bookingSnapshot.data(), request.data?.accessToken, request.auth)) {
     throw new HttpsError("not-found", "Invoice was not found.");
   }
   if (!paymentSnapshot.exists || paymentSnapshot.get("status") !== "approved") {
@@ -431,93 +547,137 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
 });
 
 export const submitPayment = onCall(callableOptions, async (request) => {
-  if (!request.auth) {
-    throw new HttpsError("unauthenticated", "A customer session is required.");
-  }
   const input = validatePaymentInput(request.data);
-  const uid = request.auth.uid;
-  const screenshotPath =
-    `private/paymentScreenshots/${uid}/${input.bookingId}/${input.screenshotId}.${input.screenshotExtension}`;
-  const screenshot = getStorage(app).bucket(storageBucketName.value()).file(screenshotPath);
-  let metadata;
-  try {
-    [metadata] = await screenshot.getMetadata();
-  } catch (error) {
-    if (error.code === 404 || error.code === "404") {
-      throw new HttpsError("failed-precondition", "Upload the payment screenshot before submitting payment details.");
-    }
-    console.error("Could not verify the payment screenshot in Cloud Storage.", error);
-    throw new HttpsError("internal", "Could not verify the uploaded payment screenshot.");
-  }
-  const verifiedScreenshot = validateScreenshotMetadata(metadata, input.screenshotExtension);
-  const utrHash = hashUtr(input.utrNumber);
   const bookingRef = db.collection("bookings").doc(input.bookingId);
   const paymentRef = db.collection("payments").doc(input.bookingId);
   const auditRef = db.collection("adminLogs").doc();
+  const [initialBooking, initialPayment] = await Promise.all([
+    bookingRef.get(),
+    paymentRef.get()
+  ]);
+  if (!initialBooking.exists ||
+      !hasBookingAccess(initialBooking.data(), input.accessToken, request.auth)) {
+    throw new HttpsError("not-found", "Booking was not found.");
+  }
 
-  return db.runTransaction(async (transaction) => {
-    const bookingSnapshot = await transaction.get(bookingRef);
-    const paymentSnapshot = await transaction.get(paymentRef);
-
-    if (!bookingSnapshot.exists || bookingSnapshot.get("ownerUid") !== uid) {
-      throw new HttpsError("not-found", "Booking was not found.");
+  const utrHash = hashUtr(input.utrNumber);
+  if (initialPayment.exists) {
+    if (
+      initialBooking.get("status") === "payment_submitted" &&
+      initialPayment.get("utrHash") === utrHash
+    ) {
+      return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: true };
     }
+    throw new HttpsError("failed-precondition", "Payment details have already been submitted for this booking.");
+  }
+  if (initialBooking.get("status") !== "awaiting_payment") {
+    throw new HttpsError("failed-precondition", "This booking is not accepting payment submissions.");
+  }
 
-    if (bookingSnapshot.get("status") === "payment_submitted" && paymentSnapshot.exists) {
-      if (
-        paymentSnapshot.get("utrHash") === utrHash &&
-        paymentSnapshot.get("screenshotPath") === screenshotPath
-      ) {
-        return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: true };
-      }
-      throw new HttpsError("failed-precondition", "Payment details have already been submitted for this booking.");
-    }
-    if (bookingSnapshot.get("status") !== "awaiting_payment" || paymentSnapshot.exists) {
-      throw new HttpsError("failed-precondition", "This booking is not accepting payment submissions.");
-    }
-
-    const paymentTime = input.paymentTime;
-    const bookingCreatedAt = bookingSnapshot.get("createdAt");
-    if (bookingCreatedAt && paymentTime.getTime() < bookingCreatedAt.toMillis()) {
-      throw new HttpsError("invalid-argument", "Payment time cannot be earlier than the booking.");
-    }
-
-    const duplicateQuery = db.collection("payments")
-      .where("utrHash", "==", utrHash)
-      .limit(1);
-    const duplicateSnapshot = await transaction.get(duplicateQuery);
-    if (!duplicateSnapshot.empty) {
-      throw new HttpsError("already-exists", "This UTR/reference number has already been submitted.");
-    }
-
-    transaction.create(paymentRef, {
-      bookingId: input.bookingId,
-      ownerUid: uid,
-      amountPaise: bookingSnapshot.get("quote.totalPaise"),
-      currency: "INR",
-      utrNumber: input.utrNumber,
-      utrHash,
-      paymentTime: paymentTime,
-      screenshotPath,
-      screenshotSize: verifiedScreenshot.size,
-      screenshotContentType: verifiedScreenshot.contentType,
-      status: "pending_review",
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    transaction.update(bookingRef, {
-      status: "payment_submitted",
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    transaction.create(auditRef, {
-      actorUid: uid,
-      action: "customerPaymentSubmitted",
-      collection: "payments",
-      documentId: input.bookingId,
-      metadata: { status: "pending_review" },
-      createdAt: FieldValue.serverTimestamp()
-    });
-
-    return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: false };
+  const uid = request.auth?.uid;
+  const screenshotOwner = initialBooking.get("accessTokenHash") ? "public" : uid;
+  if (!screenshotOwner) {
+    throw new HttpsError("not-found", "Booking was not found.");
+  }
+  const screenshotPath =
+    `private/paymentScreenshots/${screenshotOwner}/${input.bookingId}/${input.screenshotId}.${input.screenshotExtension}`;
+  const screenshot = getStorage(app).bucket(storageBucketName.value()).file(screenshotPath);
+  const contentTypes = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    webp: "image/webp",
+    pdf: "application/pdf"
+  };
+  await screenshot.save(input.screenshotBytes, {
+    resumable: false,
+    metadata: {
+      contentType: contentTypes[input.screenshotExtension],
+      metadata: { bookingId: input.bookingId }
+    },
+    preconditionOpts: { ifGenerationMatch: 0 }
   });
+
+  try {
+    return await db.runTransaction(async (transaction) => {
+      const bookingSnapshot = await transaction.get(bookingRef);
+      const paymentSnapshot = await transaction.get(paymentRef);
+
+      if (!bookingSnapshot.exists ||
+          !hasBookingAccess(bookingSnapshot.data(), input.accessToken, request.auth)) {
+        throw new HttpsError("not-found", "Booking was not found.");
+      }
+
+      if (bookingSnapshot.get("status") === "payment_submitted" && paymentSnapshot.exists) {
+        if (
+          paymentSnapshot.get("utrHash") === utrHash &&
+          paymentSnapshot.get("screenshotPath") === screenshotPath
+        ) {
+          return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: true };
+        }
+        throw new HttpsError("failed-precondition", "Payment details have already been submitted for this booking.");
+      }
+      if (bookingSnapshot.get("status") !== "awaiting_payment" || paymentSnapshot.exists) {
+        throw new HttpsError("failed-precondition", "This booking is not accepting payment submissions.");
+      }
+
+      const paymentTime = input.paymentTime;
+      const bookingCreatedAt = bookingSnapshot.get("createdAt");
+      if (bookingCreatedAt && paymentTime.getTime() < bookingCreatedAt.toMillis()) {
+        throw new HttpsError("invalid-argument", "Payment time cannot be earlier than the booking.");
+      }
+
+      const duplicateQuery = db.collection("payments")
+        .where("utrHash", "==", utrHash)
+        .limit(1);
+      const duplicateSnapshot = await transaction.get(duplicateQuery);
+      if (!duplicateSnapshot.empty) {
+        throw new HttpsError("already-exists", "This UTR/reference number has already been submitted.");
+      }
+
+      transaction.create(paymentRef, {
+        bookingId: input.bookingId,
+        ownerUid: uid || null,
+        customer: bookingSnapshot.get("customer"),
+        service: bookingSnapshot.get("quote.serviceName"),
+        amountPaise: bookingSnapshot.get("quote.totalPaise"),
+        currency: "INR",
+        utrNumber: input.utrNumber,
+        utrHash,
+        paymentTime,
+        screenshotPath,
+        screenshotSize: input.screenshotBytes.length,
+        screenshotContentType: contentTypes[input.screenshotExtension],
+        status: "pending_review",
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      transaction.update(bookingRef, {
+        status: "payment_submitted",
+        payment: {
+          status: "pending_review",
+          utrNumber: input.utrNumber,
+          paymentTime
+        },
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      transaction.create(auditRef, {
+        actorUid: uid || "public",
+        action: "customerPaymentSubmitted",
+        collection: "payments",
+        documentId: input.bookingId,
+        metadata: { status: "pending_review" },
+        createdAt: FieldValue.serverTimestamp()
+      });
+
+      return { bookingId: input.bookingId, status: "payment_submitted", alreadySubmitted: false };
+    });
+  } catch (error) {
+    try {
+      await screenshot.delete({ ignoreNotFound: true });
+    } catch (cleanupError) {
+      console.error("Payment submission failed and its uploaded screenshot could not be removed.", cleanupError);
+    }
+    throw error;
+  }
 });

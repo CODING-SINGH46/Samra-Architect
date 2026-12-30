@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>UPI Payment | Samra Architect</title>
+  <title>Payment | Samra Architect</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
@@ -57,8 +57,8 @@
 
   <header class="small-header">
     <div class="container">
-      <h1>UPI Payment</h1>
-      <p>Pay via UPI QR Code or UPI ID</p>
+      <h1>Payment</h1>
+      <p>Follow the payment instructions and submit your transfer details</p>
     </div>
   </header>
 
@@ -72,7 +72,7 @@
           </div>
           <div class="step active">
             <span class="step-number">2</span>
-            <span class="step-text">UPI Payment</span>
+            <span class="step-text">Payment</span>
           </div>
           <div class="step">
             <span class="step-number">3</span>
@@ -100,8 +100,12 @@
 
           <!-- UPI Payment Section -->
           <div class="upi-details-box">
-            <h3><i class="fas fa-qrcode"></i> Pay via UPI</h3>
-            <p>Scan QR code or use UPI ID to complete payment</p>
+            <h3 id="payment-method-title"><i class="fas fa-qrcode"></i> Pay via UPI</h3>
+            <p id="payment-method-description">Scan QR code or use UPI ID to complete payment</p>
+            <p id="manual-payment-help" class="form-help" hidden>
+              Please contact Samra Architect using the contact details on the website to arrange payment.
+              Your payment will be verified by an administrator after you submit the transfer reference and screenshot.
+            </p>
             
             <!-- QR Code -->
             <div class="qr-container">
@@ -122,7 +126,7 @@
             </div>
             
             <!-- Payment Instructions -->
-            <div class="payment-instructions">
+            <div class="payment-instructions" id="payment-instructions">
               <h4><i class="fas fa-list-ol"></i> Payment Instructions:</h4>
               <ol style="text-align: left; margin: 1rem 0;">
                 <li>Scan QR code with any UPI app</li>
@@ -142,8 +146,9 @@
             <form class="utr-form" id="utrForm">
               <div class="form-group">
                 <label for="utrNumber"><i class="fas fa-hashtag"></i> UTR/Reference Number *</label>
-                <input type="text" id="utrNumber" placeholder="Enter 12-digit UTR number" required 
-                       pattern="[0-9]{12}" title="12-digit UTR number">
+                <input type="text" id="utrNumber" placeholder="Enter bank/UPI reference number" required
+                       maxlength="35" pattern="[A-Za-z0-9][A-Za-z0-9\/_\-]{5,34}"
+                       title="6–35 letters, digits, hyphens, underscores, or slashes">
                 <small class="form-help">Find this in your bank or UPI app payment details</small>
               </div>
               
@@ -160,7 +165,7 @@
                   <p><small>PNG, JPG, PDF up to 5MB</small></p>
                 </label>
                 <input type="file" id="screenshot" accept="image/jpeg,image/png,image/webp,application/pdf" 
-                       style="display: none" required>
+                       style="display: none">
                 <div class="file-preview" id="filePreview" hidden>
                   <img id="previewImage" src="" alt="Preview">
                   <p id="fileName"></p>

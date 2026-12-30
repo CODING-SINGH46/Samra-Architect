@@ -1,2 +1,9 @@
 cd /d "E:\HTML Projects\Samra-Architect\frontend"
 npm run dev
+
+
+cd /d "E:\HTML Projects\Samra-Architect\frontend"
+npm run dev -- --host 127.0.0.1 --port 5174 --strictPort
+
+
+firebase deploy

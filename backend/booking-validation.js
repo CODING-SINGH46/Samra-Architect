@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { HttpsError } from "firebase-functions/v2/https";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_PATTERN = /^\+?[0-9]{10,13}$/;
-const UTR_PATTERN = /^[0-9]{12}$/;
+const UTR_PATTERN = /^[A-Za-z0-9][A-Za-z0-9/_-]{5,34}$/;
 const BOOKING_ID_PATTERN = /^[A-Za-z0-9_-]{20}$/;
 const SCREENSHOT_ID_PATTERN = /^[A-Za-z0-9_-]{20,64}$/;
 const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
@@ -117,19 +117,81 @@ export function validateBookingId(value) {
   return value;
 }
 
+export function createBookingAccessToken() {
+  return randomBytes(32).toString("base64url");
+}
+
+export function hashBookingAccessToken(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value)) {
+    return null;
+  }
+  return createHash("sha256").update(value).digest();
+}
+
+export function hasBookingAccess(booking, accessToken, auth) {
+  if (typeof booking?.accessTokenHash === "string") {
+    const providedHash = hashBookingAccessToken(accessToken);
+    const storedHash = Buffer.from(booking.accessTokenHash, "hex");
+    return providedHash !== null &&
+      storedHash.length === providedHash.length &&
+      timingSafeEqual(storedHash, providedHash);
+  }
+  return Boolean(auth?.uid && booking?.ownerUid === auth.uid);
+}
+
+export function decodePaymentScreenshot(data, extension) {
+  const maxBase64Length = Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4;
+  if (
+    typeof data !== "string" ||
+    data.length === 0 ||
+    data.length > maxBase64Length ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(data)
+  ) {
+    invalid("Payment screenshot data is invalid or exceeds 5 MB.");
+  }
+
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.length < 4 || bytes.length > MAX_SCREENSHOT_BYTES || bytes.toString("base64") !== data) {
+    invalid("Payment screenshot data is invalid or exceeds 5 MB.");
+  }
+
+  const signatures = {
+    jpg: bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+    jpeg: bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+    png: bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    webp: bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+      bytes.subarray(8, 12).toString("ascii") === "WEBP",
+    pdf: bytes.subarray(0, 5).toString("ascii") === "%PDF-"
+  };
+  if (!signatures[extension]) {
+    invalid("Payment screenshot content does not match its file type.");
+  }
+  return bytes;
+}
+
 export function validatePaymentInput(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     invalid("Payment submission details are required.");
   }
 
-  const allowed = new Set(["bookingId", "utrNumber", "paymentDateTime", "screenshotId", "screenshotExtension"]);
+  const allowed = new Set([
+    "bookingId", "accessToken", "utrNumber", "paymentDateTime",
+    "screenshotId", "screenshotExtension", "screenshotData"
+  ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) {
     invalid("Payment submission contains unsupported fields.");
   }
 
   const bookingId = validateBookingId(value.bookingId);
+  const accessToken = value.accessToken === undefined
+    ? undefined
+    : typeof value.accessToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(value.accessToken)
+      ? value.accessToken
+      : invalid("A valid booking access token is required.");
   const utrNumber = typeof value.utrNumber === "string" ? value.utrNumber.trim() : "";
-  if (!UTR_PATTERN.test(utrNumber)) invalid("UTR/reference number must contain 12 digits.");
+  if (!UTR_PATTERN.test(utrNumber)) {
+    invalid("UTR/reference number must contain 6–35 letters, digits, hyphens, underscores, or slashes.");
+  }
 
   const paymentTime = typeof value.paymentDateTime === "string"
     ? new Date(value.paymentDateTime)
@@ -151,13 +213,16 @@ export function validatePaymentInput(value) {
   if (typeof screenshotExtension !== "string" || !Object.hasOwn(SCREENSHOT_TYPES, screenshotExtension)) {
     invalid("Screenshot must be a JPG, PNG, WebP, or PDF file.");
   }
+  const screenshotBytes = decodePaymentScreenshot(value.screenshotData, screenshotExtension);
 
   return {
     bookingId,
+    accessToken,
     utrNumber,
     paymentTime,
     screenshotId,
-    screenshotExtension
+    screenshotExtension,
+    screenshotBytes
   };
 }
 
@@ -179,7 +244,7 @@ export function validateScreenshotMetadata(metadata, extension) {
 }
 
 export function hashUtr(utrNumber) {
-  return createHash("sha256").update(utrNumber).digest("hex");
+  return createHash("sha256").update(utrNumber.toUpperCase()).digest("hex");
 }
 
 export { MAX_SCREENSHOT_BYTES };

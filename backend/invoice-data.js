@@ -23,7 +23,7 @@ export function projectCustomerInvoice(invoiceId, invoice, payment) {
     !payment ||
     payment.status !== "approved" ||
     typeof payment.utrNumber !== "string" ||
-    payment.utrNumber.length !== 12 ||
+    !/^[A-Za-z0-9][A-Za-z0-9/_-]{5,34}$/.test(payment.utrNumber) ||
     !(payment.paymentTime instanceof Date || typeof payment.paymentTime?.toDate === "function")
   ) {
     throw new HttpsError("internal", "The invoice payment record is incomplete.");
