@@ -6,6 +6,7 @@ import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { requireAdmin } from "./authorization.js";
 import { validatePaymentReviewInput } from "./admin-validation.js";
 import { projectCustomerInvoice, snapshotInvoiceTax } from "./invoice-data.js";
+import { formatSequenceNumber, nextSequenceValue } from "./sequence.js";
 import {
   validateCollection,
   validateDocumentData,
@@ -32,6 +33,7 @@ const db = getFirestore(app);
 const callableOptions = { region: "us-central1", maxInstances: 10 };
 const storageBucketName = defineString("STORAGE_BUCKET_NAME");
 const INVOICE_LOGO_PATH_PATTERN = /^public\/invoice\/([A-Za-z0-9_-]+)\.(jpe?g|png|webp)$/i;
+const NUMBER_SEQUENCES = "numberSequences";
 const ADMIN_BOOKING_STATUSES = Object.freeze([
   "payment_submitted",
   "payment_approved",
@@ -98,6 +100,15 @@ async function writeAuditLog(actorUid, action, collection, documentId = null, me
     metadata,
     createdAt: FieldValue.serverTimestamp()
   });
+}
+
+function stageNextSequence(transaction, sequenceRef, sequenceSnapshot) {
+  const value = nextSequenceValue(sequenceSnapshot);
+  transaction.set(sequenceRef, {
+    value,
+    updatedAt: FieldValue.serverTimestamp()
+  });
+  return formatSequenceNumber(value);
 }
 
 export const verifyAdminAccess = onCall(callableOptions, async (request) => {
@@ -178,6 +189,7 @@ export const adminListBillingRecords = onCall(callableOptions, async (request) =
       id: paymentDocument.id,
       bookingId: payment.bookingId || paymentDocument.id,
       invoiceNumber: invoice.invoiceNumber || null,
+      bookingNumber: invoice.bookingNumber || invoice.bookingId || null,
       issuedAt: invoice.issuedAt || null
     };
   }));
@@ -261,6 +273,8 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
   const paymentRef = db.collection("payments").doc(input.bookingId);
   const invoiceRef = db.collection("invoices").doc(input.bookingId);
   const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
+  const invoiceSequenceRef = db.collection(NUMBER_SEQUENCES).doc("invoices");
+  const bookingSequenceRef = db.collection(NUMBER_SEQUENCES).doc("bookings");
   const auditRef = db.collection("adminLogs").doc();
 
   return db.runTransaction(async (transaction) => {
@@ -279,8 +293,25 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
       throw new HttpsError("failed-precondition", "This payment has already been reviewed.");
     }
 
-    const now = FieldValue.serverTimestamp();
     const approved = input.decision === "approve";
+    const booking = bookingSnapshot.data();
+    let invoiceNumber = null;
+    let bookingNumber = booking.bookingNumber || null;
+    if (approved) {
+      if (invoiceSnapshot.exists) {
+        throw new HttpsError("already-exists", "An invoice already exists for this booking.");
+      }
+      const invoiceSequenceSnapshot = await transaction.get(invoiceSequenceRef);
+      const bookingSequenceSnapshot = bookingNumber
+        ? null
+        : await transaction.get(bookingSequenceRef);
+      invoiceNumber = stageNextSequence(transaction, invoiceSequenceRef, invoiceSequenceSnapshot);
+      if (!bookingNumber) {
+        bookingNumber = stageNextSequence(transaction, bookingSequenceRef, bookingSequenceSnapshot);
+      }
+    }
+
+    const now = FieldValue.serverTimestamp();
     transaction.update(paymentRef, {
       status: approved ? "approved" : "rejected",
       reviewReason: approved ? null : input.reason,
@@ -290,6 +321,7 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
     });
     transaction.update(bookingRef, {
       status: approved ? "payment_approved" : "payment_rejected",
+      ...(approved ? { bookingNumber } : {}),
       payment: {
         status: approved ? "approved" : "rejected",
         utrNumber: payment.utrNumber,
@@ -299,17 +331,14 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
     });
 
     if (approved) {
-      if (invoiceSnapshot.exists) {
-        throw new HttpsError("already-exists", "An invoice already exists for this booking.");
-      }
-      const booking = bookingSnapshot.data();
       const invoiceSettings = invoiceSettingsSnapshot.exists
         ? validateInvoiceSettings(invoiceSettingsSnapshot.data())
         : validateInvoiceSettings({});
       const taxSnapshot = snapshotInvoiceTax(booking.quote);
       transaction.create(invoiceRef, {
         bookingId: input.bookingId,
-        invoiceNumber: `${invoiceSettings.invoicePrefix}-${input.bookingId.toUpperCase()}`,
+        bookingNumber,
+        invoiceNumber: `${invoiceSettings.invoicePrefix}-${invoiceNumber}`,
         customer: booking.customer,
         service: booking.quote.serviceName,
         amountPaise: booking.quote.totalPaise,
@@ -335,6 +364,7 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
     });
     return {
       bookingId: input.bookingId,
+      ...(approved ? { bookingNumber } : {}),
       paymentStatus: approved ? "approved" : "rejected",
       invoiceId: approved ? invoiceRef.id : null
     };
@@ -582,14 +612,16 @@ export const createBooking = onCall(callableOptions, async (request) => {
   const settingsRef = db.collection("siteSettings").doc("public");
   const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
   const bookingRef = db.collection("bookings").doc();
+  const bookingSequenceRef = db.collection(NUMBER_SEQUENCES).doc("bookings");
   const auditRef = db.collection("adminLogs").doc();
   const accessToken = createBookingAccessToken();
 
   const booking = await db.runTransaction(async (transaction) => {
-    const [serviceSnapshot, settingsSnapshot, invoiceSettingsSnapshot] = await Promise.all([
+    const [serviceSnapshot, settingsSnapshot, invoiceSettingsSnapshot, bookingSequenceSnapshot] = await Promise.all([
       transaction.get(serviceRef),
       transaction.get(settingsRef),
-      transaction.get(invoiceSettingsRef)
+      transaction.get(invoiceSettingsRef),
+      transaction.get(bookingSequenceRef)
     ]);
 
     if (!serviceSnapshot.exists) {
@@ -604,8 +636,10 @@ export const createBooking = onCall(callableOptions, async (request) => {
     const publicSettings = settingsSnapshot.exists
       ? validatePublicSiteSettings(settingsSnapshot.data())
       : {};
+    const bookingNumber = stageNextSequence(transaction, bookingSequenceRef, bookingSequenceSnapshot);
 
     transaction.create(bookingRef, {
+      bookingNumber,
       accessTokenHash: hashBookingAccessToken(accessToken).toString("hex"),
       customer: {
         name: input.name,
@@ -631,6 +665,7 @@ export const createBooking = onCall(callableOptions, async (request) => {
 
     return {
       bookingId: bookingRef.id,
+      bookingNumber,
       accessToken,
       quote,
       upiId: publicSettings.upiId ?? null
@@ -661,6 +696,7 @@ export const getBookingForCustomer = onCall(callableOptions, async (request) => 
 
   return {
     bookingId: bookingSnapshot.id,
+    bookingNumber: booking.bookingNumber || null,
     customer: booking.customer,
     quote: booking.quote,
     status: booking.status,

@@ -153,6 +153,17 @@ try {
   const publicCustomer = await createClient("", "", false);
 
   const manualBooking = await createBooking(publicCustomer);
+  assert.match(manualBooking.bookingNumber, /^\d{4,}$/);
+  assert.equal(manualBooking.bookingNumber, "0001");
+  const concurrentBookings = await Promise.all([
+    createBooking(publicCustomer),
+    createBooking(publicCustomer)
+  ]);
+  assert.equal(
+    new Set([manualBooking, ...concurrentBookings].map((booking) => booking.bookingNumber)).size,
+    concurrentBookings.length + 1,
+    "Concurrent booking creation must allocate unique display numbers."
+  );
   assert.equal(manualBooking.upiId, null);
   assert.equal(
     (await adminDb.collection("payments").doc(manualBooking.bookingId).get()).exists,
@@ -328,6 +339,8 @@ try {
   });
   assert.equal(invoice.amountPaise, booking.quote.totalPaise);
   assert.equal(invoice.bookingId, booking.bookingId);
+  assert.equal(invoice.bookingNumber, booking.bookingNumber);
+  assert.equal(invoice.invoiceNumber, "INV-0001");
   const adminInvoices = await admin.call("adminListDocuments", { collection: "invoices", limit: 50 });
   const savedInvoice = adminInvoices.items.find((item) => item.bookingId === booking.bookingId);
   assert.equal(savedInvoice.customer.email, identities.customer.email);

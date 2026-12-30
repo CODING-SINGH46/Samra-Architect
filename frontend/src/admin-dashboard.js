@@ -195,7 +195,8 @@ export function startAdminDashboard({ auth, user }) {
     try {
       const bookings = await getCallablePage("bookings", reset);
       makeTable(container, [
-        { key: "id", label: "Booking ID" },
+        { key: "bookingNumber", label: "Booking ID" },
+        { key: "id", label: "Booking reference" },
         { key: "customer.name", label: "Customer" },
         { key: "customer.email", label: "Email" },
         { key: "customer.phone", label: "Phone" },
@@ -315,7 +316,8 @@ export function startAdminDashboard({ auth, user }) {
       const invoices = await getCallablePage("invoices", reset, listBillingRecords, null);
       makeTable(container, [
         { key: "invoiceNumber", label: "Invoice number" },
-        { key: "bookingId", label: "Booking ID" },
+        { key: "bookingNumber", label: "Booking ID" },
+        { key: "bookingId", label: "Booking reference" },
         { key: "customer.name", label: "Customer" },
         { key: "customer.email", label: "Email" },
         { key: "customer.phone", label: "Phone" },
@@ -400,7 +402,7 @@ export function startAdminDashboard({ auth, user }) {
       `Your Samra Architect invoice ${invoice.invoiceNumber} has been issued.`,
       `Service: ${invoice.service}`,
       `Amount paid: ${formatCurrency(invoice.amountPaise)}`,
-      `Booking ID: ${invoice.bookingId}`,
+      `Booking ID: ${invoice.bookingNumber || invoice.bookingId}`,
       `Issued: ${formatDate(invoice.issuedAt)}`,
       "",
       "Thank you for choosing Samra Architect."

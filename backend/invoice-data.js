@@ -104,6 +104,9 @@ export function projectCustomerInvoice(
   return {
     id: invoiceId,
     invoiceNumber: invoice.invoiceNumber,
+    bookingNumber: typeof invoice.bookingNumber === "string"
+      ? invoice.bookingNumber
+      : invoice.bookingId,
     bookingId: invoice.bookingId,
     customer: {
       name: invoice.customer.name,

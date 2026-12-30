@@ -76,7 +76,8 @@ async function loadCheckout() {
   const { quote, status } = checkout;
   document.getElementById("orderService").textContent = quote.serviceName;
   document.getElementById("orderAmount").textContent = currency.format(quote.totalPaise / 100);
-  document.getElementById("bookingId").textContent = checkout.bookingId;
+  document.getElementById("bookingId").textContent =
+    checkout.bookingNumber || checkout.bookingId;
   document.getElementById("qrAmount").textContent = currency.format(quote.totalPaise / 100);
   document.getElementById("upiId").textContent = checkout.upiId || "Unavailable";
 
@@ -103,7 +104,7 @@ async function loadCheckout() {
       pn: "Samra Architect",
       am: (quote.totalPaise / 100).toFixed(2),
       cu: "INR",
-      tn: `Booking ${checkout.bookingId}`
+      tn: `Booking ${checkout.bookingNumber || checkout.bookingId}`
     });
     await QRCode.toCanvas(
       document.getElementById("qrcode"),

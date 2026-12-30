@@ -36,7 +36,7 @@ async function loadBooking() {
     ...(accessToken ? { accessToken } : {})
   });
   const booking = response.data;
-  setText("bookingId", booking.bookingId);
+  setText("bookingId", booking.bookingNumber || booking.bookingId);
   setText("serviceName", booking.quote.serviceName);
   setText("quoteAmount", currency.format(booking.quote.totalPaise / 100));
   setText("bookingStatus", readableStatus(booking.status));

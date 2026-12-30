@@ -7,6 +7,7 @@ test("projects only issued invoice details and approved payment evidence", () =>
   const issuedAt = new Date("2026-12-03T10:00:00.000Z");
   const invoice = projectCustomerInvoice("booking-1", {
     invoiceNumber: "SAMRA-BOOKING",
+    bookingNumber: "0001",
     bookingId: "booking-1",
     customer: {
       name: "Customer",
@@ -33,6 +34,7 @@ test("projects only issued invoice details and approved payment evidence", () =>
   assert.deepEqual(invoice, {
     id: "booking-1",
     invoiceNumber: "SAMRA-BOOKING",
+    bookingNumber: "0001",
     bookingId: "booking-1",
     customer: {
       name: "Customer",
@@ -144,6 +146,7 @@ test("projects the immutable tax breakdown and applies the current PDF download 
   const issuedAt = new Date("2026-12-03T10:00:00.000Z");
   const result = projectCustomerInvoice("booking-1", {
     invoiceNumber: "INV-BOOKING",
+    bookingNumber: "0002",
     bookingId: "booking-1",
     customer: { name: "Customer", email: "c@example.com", phone: "9876543210" },
     service: "Consultation",

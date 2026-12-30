@@ -136,7 +136,7 @@ async function loadInvoice() {
   setText("customer-email", issuedInvoice.customer.email);
   setText("customer-phone", issuedInvoice.customer.phone);
   setText("customer-location", issuedInvoice.customer.projectLocation);
-  setText("booking-id", issuedInvoice.bookingId);
+  setText("booking-id", issuedInvoice.bookingNumber || issuedInvoice.bookingId);
   setText("issued-at", dateTime.format(issuedDate));
   setText("invoice-currency", issuedInvoice.currency || "INR");
   setText("payment-utr", issuedInvoice.payment.utrNumber);
@@ -295,7 +295,12 @@ async function downloadInvoicePdf() {
     doc.setFont("helvetica", "normal");
     doc.setTextColor(25, 30, 35);
     doc.text(`Invoice No: ${issuedInvoice.invoiceNumber}`, left, y);
-    doc.text(`Booking ID: ${issuedInvoice.bookingId}`, right, y, { align: "right" });
+    doc.text(
+      `Booking ID: ${issuedInvoice.bookingNumber || issuedInvoice.bookingId}`,
+      right,
+      y,
+      { align: "right" }
+    );
     y += 5;
     doc.text(`Issued: ${dateTime.format(new Date(issuedInvoice.issuedAt))}`, left, y);
     y += 10;
