@@ -47,6 +47,7 @@
           <button type="button" class="active" data-tab="overview">Overview</button>
           <button type="button" data-tab="bookings">Bookings</button>
           <button type="button" data-tab="invoices">Invoices</button>
+          <button type="button" data-tab="invoice-settings">Invoice &amp; GST Settings</button>
           <button type="button" data-tab="services">Services & pricing</button>
           <button type="button" data-tab="portfolio">Portfolio</button>
           <button type="button" data-tab="content">Website content</button>
@@ -67,9 +68,14 @@
         </section>
         <section class="admin-panel" id="panel-invoices" data-panel="invoices">
           <h3>Invoices and payments</h3>
-          <p>Review submitted payments and manage issued invoices here. Download PDF opens the print dialog; choose Save as PDF. WhatsApp and Gmail open prefilled drafts for you to review and send. Attach the downloaded PDF to the draft if you want to send it as a file.</p>
+          <p>Review submitted payments and download issued invoice PDFs here. WhatsApp and Gmail open prefilled drafts for you to review and send. Attach the downloaded PDF to the draft if you want to send it as a file.</p>
           <div id="invoices-table" class="admin-table-wrap"></div>
           <button type="button" class="btn btn-secondary" data-load-more="invoices" hidden>Load more</button>
+        </section>
+        <section class="admin-panel" id="panel-invoice-settings" data-panel="invoice-settings">
+          <h3>Invoice &amp; GST Settings</h3>
+          <p>Configure seller, tax, logo, bank details, and invoice appearance. Tax settings apply to new bookings; seller and appearance details are copied into each invoice when its payment is approved.</p>
+          <form id="invoiceSettings-form" class="admin-record-form"></form>
         </section>
         <section class="admin-panel" id="panel-services" data-panel="services">
           <div class="admin-section-heading">

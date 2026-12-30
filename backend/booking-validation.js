@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { HttpsError } from "firebase-functions/v2/https";
+import { calculateTax } from "./validation.js";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_PATTERN = /^\+?[0-9]{10,13}$/;
@@ -66,7 +67,7 @@ export function validateBookingInput(value) {
   return { name, email, phone, projectLocation, serviceId, areaSqFt };
 }
 
-export function calculateQuote(service, areaSqFt) {
+export function calculateQuote(service, areaSqFt, taxSettings = {}) {
   if (!service || service.active !== true || typeof service.name !== "string") {
     throw new HttpsError("failed-precondition", "This service is unavailable.");
   }
@@ -99,13 +100,19 @@ export function calculateQuote(service, areaSqFt) {
     throw new HttpsError("failed-precondition", "The configured price is outside the supported range.");
   }
 
+  const tax = calculateTax(totalPaise, {
+    enabled: taxSettings.gstEnabled ?? false,
+    inclusive: taxSettings.taxInclusive ?? true,
+    ratePercent: taxSettings.gstRate ?? 18
+  });
+
   return {
     serviceId: service.id,
     serviceName: service.name,
     priceType: service.priceType,
     unitPricePaise,
     areaSqFt: service.priceType === "perSqft" ? areaSqFt : null,
-    totalPaise,
+    ...tax,
     currency: "INR"
   };
 }

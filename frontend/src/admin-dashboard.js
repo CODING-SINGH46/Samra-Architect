@@ -84,6 +84,8 @@ export function startAdminDashboard({ auth, user }) {
   let reviewPayment;
   let cancelBooking;
   let deleteBooking;
+  let saveInvoiceSettings;
+  let getDownloadURL;
   const pages = new Map();
   const loadedPanels = new Set();
   let currentSettings = {};
@@ -342,7 +344,7 @@ export function startAdminDashboard({ auth, user }) {
         if (record.invoiceNumber) {
           const download = createElement("button", "Download PDF", "btn btn-primary btn-small");
           download.type = "button";
-          download.title = "Opens the print dialog; choose Save as PDF.";
+          download.title = "Opens the invoice and downloads its PDF.";
           download.addEventListener("click", () => openInvoicePdf(record));
           cell.append(download);
 
@@ -382,10 +384,10 @@ export function startAdminDashboard({ auth, user }) {
     const url = new URL("invoice.html", window.location.href);
     url.searchParams.set("bookingId", record.bookingId);
     url.searchParams.set("admin", "true");
-    url.searchParams.set("print", "true");
+    url.searchParams.set("download", "true");
     const invoiceWindow = window.open(url.href, "_blank");
     if (!invoiceWindow) {
-      showMessage("Allow pop-ups to open the invoice PDF print dialog.", true);
+      showMessage("Allow pop-ups to download the invoice PDF.", true);
       return;
     }
     invoiceWindow.opener = null;
@@ -405,9 +407,9 @@ export function startAdminDashboard({ auth, user }) {
     ].join("\n");
   }
 
-  function buildField(field, value = undefined) {
+  function buildField(field, value = undefined, idPrefix = "record") {
     const group = createElement("div", undefined, "form-group");
-    const id = `record-${field.name}`;
+    const id = `${idPrefix}-${field.name}`;
     const label = createElement("label", field.label);
     label.htmlFor = id;
     group.append(label);
@@ -449,6 +451,7 @@ export function startAdminDashboard({ auth, user }) {
     input.id = id;
     input.name = field.name;
     input.required = Boolean(field.required);
+    if (field.placeholder) input.placeholder = field.placeholder;
     if (field.maxLength) input.maxLength = field.maxLength;
     if (field.min !== undefined) input.min = String(field.min);
     if (field.max !== undefined) input.max = String(field.max);
@@ -558,10 +561,15 @@ export function startAdminDashboard({ auth, user }) {
 
   async function uploadImage(collection, file) {
     const extension = imageExtensions.get(file.type);
-    if (!extension || file.size < 1 || file.size >= MAX_IMAGE_SIZE) {
-      throw new Error("Choose an AVIF, GIF, JPG, PNG, or WebP image smaller than 10 MB.");
+    const maxSize = collection === "invoice" ? 2 * 1024 * 1024 : MAX_IMAGE_SIZE;
+    const invoiceLogoType = collection !== "invoice" || ["image/jpeg", "image/png", "image/webp"].includes(file.type);
+    if (!extension || !invoiceLogoType || file.size < 1 || (collection === "invoice" ? file.size > maxSize : file.size >= maxSize)) {
+      throw new Error(collection === "invoice"
+        ? "Choose a JPG, PNG, or WebP logo no larger than 2 MB."
+        : "Choose an AVIF, GIF, JPG, PNG, or WebP image smaller than 10 MB.");
     }
-    const path = `public/${collection === "portfolio" ? "portfolio" : "content"}/${crypto.randomUUID().replaceAll("-", "")}.${extension}`;
+    const folder = collection === "portfolio" ? "portfolio" : collection === "invoice" ? "invoice" : "content";
+    const path = `public/${folder}/${crypto.randomUUID().replaceAll("-", "")}.${extension}`;
     await uploadBytes(storageRef(storage, path), file, { contentType: file.type });
     return path;
   }
@@ -741,6 +749,174 @@ export function startAdminDashboard({ auth, user }) {
     }
   }
 
+  function buildInvoiceSettingsForm(settings) {
+    const form = document.getElementById("invoiceSettings-form");
+    form.replaceChildren();
+    const defaults = {
+      gstEnabled: false,
+      taxInclusive: true,
+      gstRate: 18,
+      currency: "INR",
+      legalName: "Samra Architect",
+      tradeName: "Samra Architect",
+      sellerGstin: "",
+      country: "India",
+      address: "",
+      city: "",
+      state: "",
+      postalCode: "",
+      logoPath: "",
+      bankName: "",
+      accountNumber: "",
+      ifscCode: "",
+      branch: "",
+      footerText: "Thank you for your business!",
+      terms: "Payment received against this invoice. Digital service; access is non-transferable. Refunds subject to the applicable Refund Policy. This is an electronically generated invoice. For queries, quote the Invoice No. and Order ID.",
+      signature: "",
+      invoicePrefix: "INV",
+      pdfDownloadsEnabled: true
+    };
+    const values = { ...defaults, ...settings };
+    const sections = [
+      ["Tax configuration", [
+        { name: "gstEnabled", label: "Enable GST", type: "checkbox" },
+        { name: "taxInclusive", label: "Tax inclusive price", type: "checkbox" },
+        { name: "gstRate", label: "GST rate (%)", type: "number", min: 0, max: 100, step: 0.01, required: true },
+        { name: "currency", label: "Currency", type: "select", options: [["INR", "INR (₹)"]] }
+      ]],
+      ["Seller information", [
+        { name: "legalName", label: "Legal name *", required: true, maxLength: 160 },
+        { name: "tradeName", label: "Trade name", maxLength: 160 },
+        { name: "sellerGstin", label: "Seller GSTIN *", required: true, maxLength: 15, placeholder: "15-character GSTIN" },
+        { name: "country", label: "Country *", required: true, maxLength: 80 },
+        { name: "address", label: "Address *", type: "textarea", required: true, maxLength: 500 },
+        { name: "city", label: "City *", required: true, maxLength: 120 },
+        { name: "state", label: "State *", required: true, maxLength: 120, placeholder: "e.g. Rajasthan (08)" },
+        { name: "postalCode", label: "Postal code *", required: true, maxLength: 20 }
+      ]],
+      ["Invoice logo", [
+        { name: "logoPath", label: "Upload new logo", type: "image" }
+      ]],
+      ["Bank details", [
+        { name: "bankName", label: "Bank name", maxLength: 120 },
+        { name: "accountNumber", label: "Account number", maxLength: 60 },
+        { name: "ifscCode", label: "IFSC code", maxLength: 20 },
+        { name: "branch", label: "Branch", maxLength: 120 }
+      ]],
+      ["Footer & terms", [
+        { name: "footerText", label: "Footer text", type: "textarea", maxLength: 500 },
+        { name: "terms", label: "Terms", type: "textarea", maxLength: 3000 },
+        { name: "signature", label: "Signature", maxLength: 120 }
+      ]],
+      ["Invoice configuration", [
+        { name: "invoicePrefix", label: "Invoice prefix *", required: true, maxLength: 20 },
+        { name: "pdfDownloadsEnabled", label: "Enable invoice PDF downloads", type: "checkbox" }
+      ]]
+    ];
+
+    for (const [title, fields] of sections) {
+      form.append(createElement("h4", title, "invoice-settings-heading"));
+      if (title === "Tax configuration") {
+        form.append(createElement(
+          "p",
+          "These values control how the backend calculates tax for new purchases. Existing bookings and issued invoices are not changed.",
+          "invoice-settings-help"
+        ));
+      }
+      for (const field of fields) {
+        const group = buildField(field, values[field.name], "invoice-setting");
+        form.append(group);
+        if (field.name === "gstEnabled") {
+          form.append(createElement(
+            "small",
+            "When disabled, future invoices will not contain GST components.",
+            "invoice-settings-help"
+          ));
+        }
+        if (field.name === "taxInclusive") {
+          form.append(createElement(
+            "small",
+            "Enable when the service price already includes GST.",
+            "invoice-settings-help"
+          ));
+        }
+        if (field.name === "logoPath") {
+          const logoPathInput = form.elements.namedItem("logoPathPath");
+          const logoStatus = group.querySelector("small");
+          let preview;
+          if (values.logoPath) {
+            logoStatus.textContent = "Current logo is saved and will be preserved on previously issued invoices.";
+            preview = document.createElement("img");
+            preview.className = "invoice-logo-preview";
+            preview.alt = "Current invoice logo";
+            getDownloadURL(storageRef(storage, values.logoPath)).then((url) => {
+              preview.src = url;
+              group.append(preview);
+            }).catch((error) => {
+              console.error("Could not load the current invoice logo.", error);
+              showMessage("The current invoice logo could not be loaded.", true);
+            });
+          }
+          const removeLogo = createElement("button", "Remove Logo", "btn btn-secondary btn-small");
+          removeLogo.type = "button";
+          removeLogo.hidden = !values.logoPath;
+          removeLogo.addEventListener("click", () => {
+            logoPathInput.value = "";
+            if (preview) preview.hidden = true;
+            logoStatus.textContent = "Logo will be removed from future invoices.";
+            removeLogo.hidden = true;
+          });
+          group.append(removeLogo);
+        }
+        if (field.name === "pdfDownloadsEnabled") {
+          form.append(createElement(
+            "small",
+            "Disable to hide invoice PDF downloads on customer and admin invoice pages.",
+            "invoice-settings-help"
+          ));
+        }
+      }
+    }
+
+    const formMessage = createElement("p", "", "admin-form-message");
+    formMessage.setAttribute("role", "alert");
+    form.append(formMessage);
+    const save = createElement("button", "Save invoice settings", "btn btn-primary");
+    save.type = "submit";
+    form.append(save);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      formMessage.textContent = "";
+      try {
+        const data = Object.fromEntries(sections.flatMap(([, fields]) => fields).map((field) => [
+          field.name,
+          readFormValue(form, field)
+        ]));
+        const logoFile = form.elements.namedItem("logoPath").files?.[0];
+        data.logoPath = logoFile
+          ? await uploadImage("invoice", logoFile)
+          : form.elements.namedItem("logoPathPath").value.trim();
+        await saveInvoiceSettings({ settings: data });
+        showMessage("Invoice settings saved. GST applies to new bookings, invoice details are snapshotted on approval, and PDF availability updates immediately.");
+        buildInvoiceSettingsForm(data);
+      } catch (error) {
+        formMessage.textContent = callableError(error, "Could not save invoice settings.");
+      } finally {
+        save.disabled = false;
+      }
+    };
+  }
+
+  async function loadInvoiceSettings() {
+    try {
+      const records = await getCallablePage("siteSettings", true);
+      buildInvoiceSettingsForm(records.find((item) => item.id === "invoice") || {});
+    } catch (error) {
+      showMessage(callableError(error, "Could not load invoice settings."), true);
+    }
+  }
+
   async function activatePanel(name) {
     if (loadedPanels.has(name)) return;
     loadedPanels.add(name);
@@ -752,6 +928,7 @@ export function startAdminDashboard({ auth, user }) {
       case "portfolio": await loadManagedCollection("portfolio", true); break;
       case "content": await loadManagedCollection("siteContent", true); break;
       case "settings": await loadSettings(); break;
+      case "invoice-settings": await loadInvoiceSettings(); break;
       case "profile":
         document.getElementById("profile-email").textContent = auth.currentUser?.email || "No email address";
         document.getElementById("profile-uid").textContent = auth.currentUser?.uid || "—";
@@ -804,6 +981,7 @@ export function startAdminDashboard({ auth, user }) {
     storage = clientModule.storage;
     uploadBytes = storageModule.uploadBytes;
     storageRef = storageModule.ref;
+    getDownloadURL = storageModule.getDownloadURL;
     sendPasswordResetEmail = authModule.sendPasswordResetEmail;
     dashboardStats = httpsCallable(functions, "getAdminDashboardStats");
     listDocuments = httpsCallable(functions, "adminListDocuments");
@@ -814,6 +992,7 @@ export function startAdminDashboard({ auth, user }) {
     reviewPayment = httpsCallable(functions, "adminReviewPayment");
     cancelBooking = httpsCallable(functions, "adminCancelBooking");
     deleteBooking = httpsCallable(functions, "adminDeleteBooking");
+    saveInvoiceSettings = httpsCallable(functions, "adminSaveInvoiceSettings");
     return activatePanel("overview");
   }).catch((error) => {
     showMessage(callableError(error, "Could not initialize admin management."), true);

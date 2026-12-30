@@ -186,6 +186,26 @@
   margin-bottom: 1rem;
 }
 
+.invoice-settings-heading {
+  margin: 1.75rem 0 0.75rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid #e6e6e6;
+  color: var(--secondary);
+}
+
+.invoice-settings-help {
+  margin-bottom: 1rem;
+  color: var(--gray);
+}
+
+.invoice-logo-preview {
+  display: block;
+  max-width: 180px;
+  max-height: 90px;
+  margin-top: 0.75rem;
+  object-fit: contain;
+}
+
 .admin-record-form input:not([type="checkbox"]),
 .admin-record-form select,
 .admin-record-form textarea {

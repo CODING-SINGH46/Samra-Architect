@@ -5,12 +5,13 @@ import { defineString } from "firebase-functions/params";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { requireAdmin } from "./authorization.js";
 import { validatePaymentReviewInput } from "./admin-validation.js";
-import { projectCustomerInvoice } from "./invoice-data.js";
+import { projectCustomerInvoice, snapshotInvoiceTax } from "./invoice-data.js";
 import {
   validateCollection,
   validateDocumentData,
   validateDocumentId,
   validatePageSize,
+  validateInvoiceSettings,
   validatePublicSiteSettings
 } from "./validation.js";
 import {
@@ -223,13 +224,15 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
   const bookingRef = db.collection("bookings").doc(input.bookingId);
   const paymentRef = db.collection("payments").doc(input.bookingId);
   const invoiceRef = db.collection("invoices").doc(input.bookingId);
+  const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
   const auditRef = db.collection("adminLogs").doc();
 
   return db.runTransaction(async (transaction) => {
-    const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+    const [bookingSnapshot, paymentSnapshot, invoiceSnapshot, invoiceSettingsSnapshot] = await Promise.all([
       transaction.get(bookingRef),
       transaction.get(paymentRef),
-      transaction.get(invoiceRef)
+      transaction.get(invoiceRef),
+      transaction.get(invoiceSettingsRef)
     ]);
     if (!bookingSnapshot.exists || !paymentSnapshot.exists) {
       throw new HttpsError("not-found", "The booking payment was not found.");
@@ -264,13 +267,19 @@ export const adminReviewPayment = onCall(callableOptions, async (request) => {
         throw new HttpsError("already-exists", "An invoice already exists for this booking.");
       }
       const booking = bookingSnapshot.data();
+      const invoiceSettings = invoiceSettingsSnapshot.exists
+        ? validateInvoiceSettings(invoiceSettingsSnapshot.data())
+        : validateInvoiceSettings({});
+      const taxSnapshot = snapshotInvoiceTax(booking.quote);
       transaction.create(invoiceRef, {
         bookingId: input.bookingId,
-        invoiceNumber: `SAMRA-${input.bookingId.toUpperCase()}`,
+        invoiceNumber: `${invoiceSettings.invoicePrefix}-${input.bookingId.toUpperCase()}`,
         customer: booking.customer,
         service: booking.quote.serviceName,
         amountPaise: booking.quote.totalPaise,
         currency: booking.quote.currency,
+        ...invoiceSettings,
+        ...taxSnapshot,
         paymentId: paymentRef.id,
         status: "issued",
         issuedBy: admin.uid,
@@ -431,6 +440,34 @@ export const adminUpsertDocument = onCall(callableOptions, async (request) => {
   return { id: document.id, created };
 });
 
+export const adminSaveInvoiceSettings = onCall(callableOptions, async (request) => {
+  const admin = requireAdmin(request.auth);
+  const settings = validateInvoiceSettings(request.data?.settings, { requireSeller: true });
+  const document = db.collection("siteSettings").doc("invoice");
+  const audit = db.collection("adminLogs").doc();
+
+  await db.runTransaction(async (transaction) => {
+    const existing = await transaction.get(document);
+    transaction.set(document, {
+      ...settings,
+      createdAt: existing.exists
+        ? existing.get("createdAt") ?? FieldValue.serverTimestamp()
+        : FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    transaction.set(audit, {
+      actorUid: admin.uid,
+      action: "updateInvoiceSettings",
+      collection: "siteSettings",
+      documentId: document.id,
+      metadata: {},
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+
+  return { saved: true };
+});
+
 export const adminDeleteDocument = onCall(callableOptions, async (request) => {
   const admin = requireAdmin(request.auth);
   const collectionName = validateCollection(request.data?.collection, { writable: true });
@@ -458,11 +495,12 @@ export const adminDeleteDocument = onCall(callableOptions, async (request) => {
 });
 
 export const getPublicSiteData = onCall(callableOptions, async () => {
-  const [services, portfolio, siteContent, siteSettings] = await Promise.all([
+  const [services, portfolio, siteContent, siteSettings, invoiceSettingsSnapshot] = await Promise.all([
     db.collection("services").where("active", "==", true).get(),
     db.collection("portfolio").where("published", "==", true).limit(100).get(),
     db.collection("siteContent").where("published", "==", true).limit(100).get(),
-    db.collection("siteSettings").doc("public").get()
+    db.collection("siteSettings").doc("public").get(),
+    db.collection("siteSettings").doc("invoice").get()
   ]);
 
   const projectPublicDocuments = (documents, fields) => documents
@@ -479,6 +517,10 @@ export const getPublicSiteData = onCall(callableOptions, async () => {
     })
     .sort((left, right) => (left.sortOrder ?? 0) - (right.sortOrder ?? 0));
 
+  const invoiceSettings = invoiceSettingsSnapshot.exists
+    ? validateInvoiceSettings(invoiceSettingsSnapshot.data())
+    : validateInvoiceSettings({});
+
   return {
     services: projectPublicDocuments(services.docs, [
       "name", "description", "category", "price", "priceType", "sortOrder"
@@ -489,7 +531,12 @@ export const getPublicSiteData = onCall(callableOptions, async () => {
     siteContent: projectPublicDocuments(siteContent.docs, [
       "title", "subtitle", "body", "imagePath"
     ]),
-    siteSettings: siteSettings.exists ? validatePublicSiteSettings(siteSettings.data()) : {}
+    siteSettings: siteSettings.exists ? validatePublicSiteSettings(siteSettings.data()) : {},
+    taxSettings: {
+      gstEnabled: invoiceSettings.gstEnabled,
+      taxInclusive: invoiceSettings.taxInclusive,
+      gstRate: invoiceSettings.gstRate
+    }
   };
 });
 
@@ -497,14 +544,16 @@ export const createBooking = onCall(callableOptions, async (request) => {
   const input = validateBookingInput(request.data);
   const serviceRef = db.collection("services").doc(input.serviceId);
   const settingsRef = db.collection("siteSettings").doc("public");
+  const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
   const bookingRef = db.collection("bookings").doc();
   const auditRef = db.collection("adminLogs").doc();
   const accessToken = createBookingAccessToken();
 
   const booking = await db.runTransaction(async (transaction) => {
-    const [serviceSnapshot, settingsSnapshot] = await Promise.all([
+    const [serviceSnapshot, settingsSnapshot, invoiceSettingsSnapshot] = await Promise.all([
       transaction.get(serviceRef),
-      transaction.get(settingsRef)
+      transaction.get(settingsRef),
+      transaction.get(invoiceSettingsRef)
     ]);
 
     if (!serviceSnapshot.exists) {
@@ -512,7 +561,10 @@ export const createBooking = onCall(callableOptions, async (request) => {
     }
 
     const service = { id: serviceSnapshot.id, ...serviceSnapshot.data() };
-    const quote = calculateQuote(service, input.areaSqFt);
+    const invoiceSettings = invoiceSettingsSnapshot.exists
+      ? validateInvoiceSettings(invoiceSettingsSnapshot.data())
+      : validateInvoiceSettings({});
+    const quote = calculateQuote(service, input.areaSqFt, invoiceSettings);
     const publicSettings = settingsSnapshot.exists
       ? validatePublicSiteSettings(settingsSnapshot.data())
       : {};
@@ -597,10 +649,12 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
   const bookingRef = db.collection("bookings").doc(bookingId);
   const paymentRef = db.collection("payments").doc(bookingId);
   const invoiceRef = db.collection("invoices").doc(bookingId);
-  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+  const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
+  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot, invoiceSettingsSnapshot] = await Promise.all([
     bookingRef.get(),
     paymentRef.get(),
-    invoiceRef.get()
+    invoiceRef.get(),
+    invoiceSettingsRef.get()
   ]);
   if (!bookingSnapshot.exists ||
       !hasBookingAccess(bookingSnapshot.data(), request.data?.accessToken, request.auth)) {
@@ -630,17 +684,24 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
   return serializeValue(projectCustomerInvoice(
     invoiceSnapshot.id,
     invoice,
-    payment
+    payment,
+    {
+      pdfDownloadsEnabled: invoiceSettingsSnapshot.exists
+        ? validateInvoiceSettings(invoiceSettingsSnapshot.data()).pdfDownloadsEnabled
+        : true
+    }
   ));
 });
 
 export const adminGetInvoice = onCall(callableOptions, async (request) => {
   requireAdmin(request.auth);
   const bookingId = validateBookingId(request.data?.bookingId);
-  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot] = await Promise.all([
+  const invoiceSettingsRef = db.collection("siteSettings").doc("invoice");
+  const [bookingSnapshot, paymentSnapshot, invoiceSnapshot, invoiceSettingsSnapshot] = await Promise.all([
     db.collection("bookings").doc(bookingId).get(),
     db.collection("payments").doc(bookingId).get(),
-    db.collection("invoices").doc(bookingId).get()
+    db.collection("invoices").doc(bookingId).get(),
+    invoiceSettingsRef.get()
   ]);
   if (!bookingSnapshot.exists || !paymentSnapshot.exists || !invoiceSnapshot.exists) {
     throw new HttpsError("not-found", "The issued invoice was not found.");
@@ -660,7 +721,11 @@ export const adminGetInvoice = onCall(callableOptions, async (request) => {
     throw new HttpsError("internal", "The invoice does not match the approved booking payment.");
   }
 
-  return serializeValue(projectCustomerInvoice(invoiceSnapshot.id, invoice, payment));
+  return serializeValue(projectCustomerInvoice(invoiceSnapshot.id, invoice, payment, {
+    pdfDownloadsEnabled: invoiceSettingsSnapshot.exists
+      ? validateInvoiceSettings(invoiceSettingsSnapshot.data()).pdfDownloadsEnabled
+      : true
+  }));
 });
 
 export const submitPayment = onCall(callableOptions, async (request) => {

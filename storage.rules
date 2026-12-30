@@ -19,13 +19,14 @@ service firebase.storage {
     }
 
     match /public/{collection}/{fileName} {
-      allow read: if collection in ['portfolio', 'content'];
+      allow read: if collection in ['portfolio', 'content', 'invoice'];
       allow create, update: if isAdmin()
-        && collection in ['portfolio', 'content']
+        && collection in ['portfolio', 'content', 'invoice']
         && fileName.matches('[A-Za-z0-9_-]+\\.(avif|gif|jpe?g|png|webp)')
-        && isValidPublicImage();
+        && isValidPublicImage()
+        && (collection != 'invoice' || request.resource.size <= 2 * 1024 * 1024);
       allow delete: if isAdmin()
-        && collection in ['portfolio', 'content']
+        && collection in ['portfolio', 'content', 'invoice']
         && fileName.matches('[A-Za-z0-9_-]+\\.(avif|gif|jpe?g|png|webp)');
     }
 

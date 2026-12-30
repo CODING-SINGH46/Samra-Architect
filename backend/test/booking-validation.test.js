@@ -73,6 +73,30 @@ test("calculates fixed and per-square-foot quotes in paise", () => {
   );
 });
 
+test("applies GST to new quotes with inclusive and exclusive rounding", () => {
+  const service = {
+    id: "consultation", name: "Consultation", active: true, price: 100, priceType: "fixed"
+  };
+  const inclusive = calculateQuote(service, undefined, {
+    gstEnabled: true, taxInclusive: true, gstRate: 18
+  });
+  assert.equal(inclusive.subtotalPaise, 8475);
+  assert.equal(inclusive.gstPaise, 1525);
+  assert.equal(inclusive.totalPaise, 10000);
+  assert.equal(inclusive.cgstPaise + inclusive.sgstPaise, inclusive.gstPaise);
+
+  const exclusive = calculateQuote(service, undefined, {
+    gstEnabled: true, taxInclusive: false, gstRate: 18
+  });
+  assert.equal(exclusive.subtotalPaise, 10000);
+  assert.equal(exclusive.gstPaise, 1800);
+  assert.equal(exclusive.totalPaise, 11800);
+
+  const withoutGst = calculateQuote(service);
+  assert.equal(withoutGst.totalPaise, 10000);
+  assert.equal(withoutGst.gstPaise, 0);
+});
+
 test("validates booking references and payment evidence", () => {
   const bookingId = "a".repeat(20);
   assert.equal(validateBookingId(bookingId), bookingId);

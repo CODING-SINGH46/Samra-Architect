@@ -5,7 +5,9 @@ import {
   validateCollection,
   validateDocumentData,
   validateDocumentId,
-  validatePageSize
+  validatePageSize,
+  validateInvoiceSettings,
+  calculateTax
 } from "../validation.js";
 
 test("allows only the declared application collections", () => {
@@ -83,6 +85,40 @@ test("requires managed image paths and validated public settings", () => {
     () => validateDocumentData("siteSettings", { upiId: "not-a-upi-address" }),
     (error) => error instanceof HttpsError && error.code === "invalid-argument"
   );
+});
+
+test("validates invoice settings and limits logo paths to managed invoice images", () => {
+  const settings = validateInvoiceSettings({
+    legalName: "Samra Architect Pvt Ltd",
+    sellerGstin: "08ABCDE1234F1Z5",
+    country: "India",
+    address: "Main Road",
+    city: "Sri Vijaynagar",
+    state: "Rajasthan",
+    postalCode: "335703",
+    invoicePrefix: "INV",
+    logoPath: "public/invoice/logo.png"
+  }, { requireSeller: true });
+  assert.equal(settings.currency, "INR");
+  assert.equal(settings.gstRate, 18);
+  assert.throws(
+    () => validateInvoiceSettings({
+      ...settings,
+      sellerGstin: "not-a-gstin"
+    }, { requireSeller: true }),
+    (error) => error instanceof HttpsError && error.code === "invalid-argument"
+  );
+  assert.throws(
+    () => validateInvoiceSettings({ ...settings, logoPath: "public/content/logo.png" }),
+    (error) => error instanceof HttpsError && error.code === "invalid-argument"
+  );
+});
+
+test("calculates GST with paise-safe split tax totals", () => {
+  const tax = calculateTax(10001, { enabled: true, inclusive: false, ratePercent: 18 });
+  assert.equal(tax.gstPaise, 1800);
+  assert.equal(tax.totalPaise, 11801);
+  assert.equal(tax.cgstPaise + tax.sgstPaise, tax.gstPaise);
 });
 
 test("bounds pagination and document identifiers", () => {

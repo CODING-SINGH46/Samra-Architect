@@ -9,6 +9,11 @@ const areaInput = document.getElementById("sqft");
 const priceSummary = document.getElementById("priceSummary");
 const serviceName = document.getElementById("serviceName");
 const servicePrice = document.getElementById("servicePrice");
+const taxSummary = document.getElementById("taxSummary");
+const taxLabel = document.getElementById("taxLabel");
+const taxAmount = document.getElementById("taxAmount");
+const totalSummary = document.getElementById("totalSummary");
+const totalAmount = document.getElementById("totalAmount");
 const errorMessage = document.getElementById("bookingError");
 const submitButton = document.getElementById("bookingSubmit");
 const currency = new Intl.NumberFormat("en-IN", {
@@ -19,6 +24,7 @@ const currency = new Intl.NumberFormat("en-IN", {
 
 let services = [];
 let createBooking;
+let taxSettings = { gstEnabled: false, taxInclusive: true, gstRate: 18 };
 
 function showError(message) {
   errorMessage.textContent = message;
@@ -33,6 +39,8 @@ function resetSelection() {
   areaInput.required = false;
   areaInput.value = "";
   priceSummary.style.display = "none";
+  taxSummary.hidden = true;
+  totalSummary.hidden = true;
 }
 
 function updateEstimate() {
@@ -48,11 +56,28 @@ function updateEstimate() {
   serviceName.textContent = perSquareFoot && hasArea
     ? `${service.name} (${area.toLocaleString("en-IN")} sq.ft)`
     : service.name;
-  servicePrice.textContent = perSquareFoot
-    ? hasArea
-      ? currency.format(service.price * area)
-      : `${currency.format(service.price)} per sq.ft`
-    : currency.format(service.price);
+  const hasEstimate = !perSquareFoot || hasArea;
+  const serviceAmountPaise = Math.round(service.price * 100) * (perSquareFoot && hasArea ? area : 1);
+  let taxablePaise = serviceAmountPaise;
+  let gstPaise = 0;
+  let totalPaise = serviceAmountPaise;
+  if (taxSettings.gstEnabled && hasEstimate) {
+    if (taxSettings.taxInclusive) {
+      taxablePaise = Math.round(serviceAmountPaise * 100 / (100 + taxSettings.gstRate));
+      gstPaise = serviceAmountPaise - taxablePaise;
+    } else {
+      gstPaise = Math.round(serviceAmountPaise * taxSettings.gstRate / 100);
+      totalPaise += gstPaise;
+    }
+  }
+  servicePrice.textContent = perSquareFoot && !hasArea
+    ? `${currency.format(service.price)} per sq.ft`
+    : currency.format(taxablePaise / 100);
+  taxSummary.hidden = !taxSettings.gstEnabled || !hasEstimate;
+  totalSummary.hidden = !taxSettings.gstEnabled || !hasEstimate;
+  taxLabel.textContent = `GST${taxSettings.taxInclusive ? " included" : ""} (${taxSettings.gstRate}%)`;
+  taxAmount.textContent = currency.format(gstPaise / 100);
+  totalAmount.textContent = currency.format(totalPaise / 100);
   priceSummary.style.display = "block";
 }
 
@@ -85,6 +110,7 @@ async function initializeBooking() {
     createBooking = httpsCallable(functions, "createBooking");
     const response = await getPublicSiteData();
     services = response.data.services;
+    if (response.data.taxSettings) taxSettings = response.data.taxSettings;
 
     if (!Array.isArray(services) || services.length === 0) {
       showError("Online booking is temporarily unavailable. Please contact us directly.");
