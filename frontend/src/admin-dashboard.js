@@ -74,10 +74,10 @@ export function startAdminDashboard({ auth, user }) {
   let storage;
   let uploadBytes;
   let storageRef;
-  let getBytes;
   let sendPasswordResetEmail;
   let dashboardStats;
   let listDocuments;
+  let getPaymentScreenshot;
   let upsertDocument;
   let deleteDocument;
   let reviewPayment;
@@ -259,7 +259,7 @@ export function startAdminDashboard({ auth, user }) {
     button.disabled = true;
     try {
       const { bytes, contentType } = record.screenshotPath
-        ? await fetchScreenshot(record.screenshotPath, record.screenshotContentType)
+        ? await fetchScreenshot(record.bookingId)
         : { bytes: null, contentType: "" };
       if (!bytes) throw new Error("The screenshot path is missing.");
       const blob = new Blob([bytes], { type: contentType });
@@ -279,8 +279,14 @@ export function startAdminDashboard({ auth, user }) {
     }
   }
 
-  async function fetchScreenshot(path, contentType) {
-    return { bytes: await getBytes(storageRef(storage, path), MAX_IMAGE_SIZE), contentType };
+  async function fetchScreenshot(bookingId) {
+    const response = await getPaymentScreenshot({ bookingId });
+    const binary = atob(response.data.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return { bytes, contentType: response.data.contentType };
   }
 
   async function decidePayment(record, decision) {
@@ -767,10 +773,10 @@ export function startAdminDashboard({ auth, user }) {
     storage = clientModule.storage;
     uploadBytes = storageModule.uploadBytes;
     storageRef = storageModule.ref;
-    getBytes = storageModule.getBytes;
     sendPasswordResetEmail = authModule.sendPasswordResetEmail;
     dashboardStats = httpsCallable(functions, "getAdminDashboardStats");
     listDocuments = httpsCallable(functions, "adminListDocuments");
+    getPaymentScreenshot = httpsCallable(functions, "adminGetPaymentScreenshot");
     upsertDocument = httpsCallable(functions, "adminUpsertDocument");
     deleteDocument = httpsCallable(functions, "adminDeleteDocument");
     reviewPayment = httpsCallable(functions, "adminReviewPayment");

@@ -159,6 +159,15 @@ try {
     false,
     "Opening checkout must not create a payment record."
   );
+  const bookingsBeforePayment = await admin.call("adminListDocuments", {
+    collection: "bookings",
+    limit: 50
+  });
+  assert.equal(
+    bookingsBeforePayment.items.some((item) => item.id === manualBooking.bookingId),
+    false,
+    "A booking awaiting payment must not appear in the Admin bookings table."
+  );
   assert.equal(
     (await publicCustomer.call("getBookingForCustomer", {
       bookingId: manualBooking.bookingId,
@@ -176,6 +185,15 @@ try {
     (await adminDb.collection("payments").doc(manualBooking.bookingId).get()).exists,
     true,
     "Submitting payment details must create the payment record."
+  );
+  const bookingsAfterPayment = await admin.call("adminListDocuments", {
+    collection: "bookings",
+    limit: 50
+  });
+  assert.equal(
+    bookingsAfterPayment.items.some((item) => item.id === manualBooking.bookingId),
+    true,
+    "Submitting payment details must make the booking visible to Admin."
   );
   const cancelled = await admin.call("adminCancelBooking", { bookingId: manualBooking.bookingId });
   assert.equal(cancelled.status, "cancelled");
@@ -274,6 +292,16 @@ try {
   await expectError(
     getBytes(ref(customer.storage, savedPayment.screenshotPath)),
     "storage/unauthorized"
+  );
+  await expectCallableError(
+    customer.call("adminGetPaymentScreenshot", { bookingId: booking.bookingId }),
+    "permission-denied"
+  );
+  const screenshot = await admin.call("adminGetPaymentScreenshot", { bookingId: booking.bookingId });
+  assert.equal(screenshot.contentType, "image/png");
+  assert.deepEqual(
+    Buffer.from(screenshot.data, "base64"),
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
   );
   assert.equal((await publicCustomer.call("getBookingForCustomer", {
     bookingId: booking.bookingId,

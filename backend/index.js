@@ -23,12 +23,19 @@ import {
   validateBookingId,
   validateBookingInput,
   validatePaymentInput,
+  validateScreenshotMetadata,
 } from "./booking-validation.js";
 
 const app = getApps().length ? getApps()[0] : initializeApp();
 const db = getFirestore(app);
 const callableOptions = { region: "us-central1", maxInstances: 10 };
 const storageBucketName = defineString("STORAGE_BUCKET_NAME");
+const ADMIN_BOOKING_STATUSES = Object.freeze([
+  "payment_submitted",
+  "payment_approved",
+  "payment_rejected",
+  "cancelled"
+]);
 
 function serializeValue(value) {
   if (value && typeof value.toDate === "function") {
@@ -70,6 +77,8 @@ export const adminListDocuments = onCall(callableOptions, async (request) => {
   const collection = db.collection(collectionName);
   let query = collectionName === "adminLogs"
     ? collection.orderBy("createdAt", "desc").orderBy(FieldPath.documentId())
+    : collectionName === "bookings"
+      ? collection.where("status", "in", ADMIN_BOOKING_STATUSES).orderBy(FieldPath.documentId())
     : collection.orderBy(FieldPath.documentId());
 
   if (cursor) {
@@ -109,7 +118,7 @@ export const getAdminDashboardStats = onCall(callableOptions, async (request) =>
   const admin = requireAdmin(request.auth);
   const [bookings, pendingPayments, approvedPayments, services, portfolio, siteContent, invoices] =
     await Promise.all([
-      db.collection("bookings").count().get(),
+      db.collection("bookings").where("status", "in", ADMIN_BOOKING_STATUSES).count().get(),
       db.collection("payments").where("status", "==", "pending_review").count().get(),
       db.collection("payments").where("status", "==", "approved").count().get(),
       db.collection("services").count().get(),
@@ -126,6 +135,48 @@ export const getAdminDashboardStats = onCall(callableOptions, async (request) =>
     portfolio: portfolio.data().count,
     siteContent: siteContent.data().count,
     invoices: invoices.data().count
+  };
+});
+
+export const adminGetPaymentScreenshot = onCall(callableOptions, async (request) => {
+  requireAdmin(request.auth);
+  const bookingId = validateBookingId(request.data?.bookingId);
+  const paymentSnapshot = await db.collection("payments").doc(bookingId).get();
+  if (!paymentSnapshot.exists) {
+    throw new HttpsError("not-found", "The payment screenshot was not found.");
+  }
+
+  const screenshotPath = paymentSnapshot.get("screenshotPath");
+  const pathParts = typeof screenshotPath === "string" ? screenshotPath.split("/") : [];
+  const [privateDirectory, paymentDirectory, owner, storedBookingId, fileName] = pathParts;
+  const fileMatch = typeof fileName === "string"
+    ? /^([A-Za-z0-9_-]{20,64})\.(jpg|jpeg|png|webp|pdf)$/.exec(fileName)
+    : null;
+  if (
+    pathParts.length !== 5 ||
+    privateDirectory !== "private" ||
+    paymentDirectory !== "paymentScreenshots" ||
+    !/^(?:public|[A-Za-z0-9_-]{1,128})$/.test(owner) ||
+    storedBookingId !== bookingId ||
+    !fileMatch
+  ) {
+    throw new HttpsError("not-found", "The payment screenshot was not found.");
+  }
+
+  const file = getStorage(app).bucket(storageBucketName.value()).file(screenshotPath);
+  const [metadata] = await file.getMetadata();
+  const screenshotMetadata = validateScreenshotMetadata(
+    { size: metadata.size, contentType: metadata.contentType },
+    fileMatch[2]
+  );
+  const [bytes] = await file.download();
+  if (bytes.length !== screenshotMetadata.size) {
+    throw new HttpsError("internal", "The payment screenshot could not be verified.");
+  }
+
+  return {
+    data: bytes.toString("base64"),
+    contentType: screenshotMetadata.contentType
   };
 });
 
