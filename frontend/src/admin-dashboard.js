@@ -787,7 +787,7 @@ export function startAdminDashboard({ auth, user }) {
       ["Seller information", [
         { name: "legalName", label: "Legal name *", required: true, maxLength: 160 },
         { name: "tradeName", label: "Trade name", maxLength: 160 },
-        { name: "sellerGstin", label: "Seller GSTIN *", required: true, maxLength: 15, placeholder: "15-character GSTIN" },
+        { name: "sellerGstin", label: `Seller GSTIN${values.gstEnabled ? " *" : ""}`, required: values.gstEnabled, maxLength: 15, placeholder: "15-character GSTIN" },
         { name: "country", label: "Country *", required: true, maxLength: 80 },
         { name: "address", label: "Address *", type: "textarea", required: true, maxLength: 500 },
         { name: "city", label: "City *", required: true, maxLength: 120 },
@@ -840,6 +840,13 @@ export function startAdminDashboard({ auth, user }) {
             "invoice-settings-help"
           ));
         }
+        if (field.name === "sellerGstin") {
+          form.append(createElement(
+            "small",
+            "Seller GSTIN is required only when GST is enabled.",
+            "invoice-settings-help"
+          ));
+        }
         if (field.name === "logoPath") {
           const logoPathInput = form.elements.namedItem("logoPathPath");
           const logoStatus = group.querySelector("small");
@@ -877,6 +884,14 @@ export function startAdminDashboard({ auth, user }) {
         }
       }
     }
+
+    const gstEnabledInput = form.elements.namedItem("gstEnabled");
+    const sellerGstinInput = form.elements.namedItem("sellerGstin");
+    const sellerGstinLabel = form.querySelector('label[for="invoice-setting-sellerGstin"]');
+    gstEnabledInput.addEventListener("change", () => {
+      sellerGstinInput.required = gstEnabledInput.checked;
+      sellerGstinLabel.textContent = `Seller GSTIN${gstEnabledInput.checked ? " *" : ""}`;
+    });
 
     const formMessage = createElement("p", "", "admin-form-message");
     formMessage.setAttribute("role", "alert");

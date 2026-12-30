@@ -22,9 +22,6 @@ const dateTime = new Intl.DateTimeFormat("en-IN", {
 });
 
 let issuedInvoice;
-let storage;
-let getBytes;
-let storageRef;
 
 function setText(id, value) {
   document.getElementById(id).textContent = value || "—";
@@ -92,37 +89,15 @@ function getAmountInWords(amountPaise) {
   return `${words} Only`;
 }
 
-function getImageDataUrl(bytes, path) {
-  const extension = path.split(".").pop().toLowerCase();
-  const mime = extension === "jpg" || extension === "jpeg"
-    ? "image/jpeg"
-    : extension === "png"
-      ? "image/png"
-      : extension === "webp"
-        ? "image/webp"
-        : null;
-  if (!mime) throw new Error("The saved invoice logo must be a JPG, PNG, or WebP image to embed it in the PDF.");
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
-  }
-  return `data:${mime};base64,${btoa(binary)}`;
-}
-
 async function loadInvoice() {
   if (!bookingId || !/^[A-Za-z0-9_-]{20}$/.test(bookingId)) {
     throw new Error("A valid booking reference is required to retrieve this invoice.");
   }
 
-  const [{ functions, storage: firebaseStorage }, { httpsCallable }, storageModule] = await Promise.all([
+  const [{ functions }, { httpsCallable }] = await Promise.all([
     import("./firebase.js"),
-    import("firebase/functions"),
-    import("firebase/storage")
+    import("firebase/functions")
   ]);
-  storage = firebaseStorage;
-  getBytes = storageModule.getBytes;
-  storageRef = storageModule.ref;
 
   const getInvoice = httpsCallable(
     functions,
@@ -215,14 +190,12 @@ async function loadInvoice() {
 
   if (issuedInvoice.logoPath) {
     const logo = document.getElementById("seller-logo");
-    try {
-      const logoUrl = await storageModule.getDownloadURL(storageRef(storage, issuedInvoice.logoPath));
-      logo.src = logoUrl;
-      logo.hidden = false;
-    } catch (error) {
-      console.error("Could not load the saved invoice logo.", error);
-      errorMessage.textContent = "The invoice was loaded, but its saved logo could not be displayed.";
+    if (typeof issuedInvoice.logoDataUrl !== "string" || !issuedInvoice.logoDataUrl.startsWith("data:image/")) {
+      errorMessage.textContent = "The invoice logo could not be loaded by the server.";
       errorMessage.hidden = false;
+    } else {
+      logo.src = issuedInvoice.logoDataUrl;
+      logo.hidden = false;
     }
   }
 
@@ -272,11 +245,13 @@ async function downloadInvoicePdf() {
     let logoWarning = "";
     if (issuedInvoice.logoPath) {
       try {
-        const bytes = await getBytes(storageRef(storage, issuedInvoice.logoPath), 2 * 1024 * 1024);
-        const imageData = getImageDataUrl(bytes, issuedInvoice.logoPath);
-        const logoExtension = issuedInvoice.logoPath.split(".").pop().toLowerCase();
-        const logoFormat = logoExtension === "png" ? "PNG" : logoExtension === "webp" ? "WEBP" : "JPEG";
-        doc.addImage(imageData, logoFormat, left, y, 34, 22);
+        if (!issuedInvoice.logoDataUrl) throw new Error("The invoice logo data was not returned.");
+        const logoFormat = issuedInvoice.logoDataUrl.startsWith("data:image/png;")
+          ? "PNG"
+          : issuedInvoice.logoDataUrl.startsWith("data:image/webp;")
+            ? "WEBP"
+            : "JPEG";
+        doc.addImage(issuedInvoice.logoDataUrl, logoFormat, left, y, 34, 22);
         logoWidth = 40;
       } catch (error) {
         console.error("Could not embed the saved invoice logo in the PDF.", error);
@@ -353,11 +328,11 @@ async function downloadInvoicePdf() {
     y = Math.max(customerY, paymentY) + 8;
 
     function addTableHeader() {
-      doc.setFillColor(44, 62, 80);
+      doc.setFillColor(241, 243, 245);
       doc.rect(left, y, right - left, 9, "F");
       doc.setFont("helvetica", "bold");
       doc.setFontSize(8);
-      doc.setTextColor(255, 255, 255);
+      doc.setTextColor(44, 62, 80);
       doc.text("DESCRIPTION", left + 3, y + 6);
       doc.text("QTY", right - 39, y + 6, { align: "right" });
       doc.text("AMOUNT", right - 3, y + 6, { align: "right" });
@@ -470,12 +445,14 @@ async function downloadInvoicePdf() {
     const pageCount = doc.internal.getNumberOfPages();
     for (let page = 1; page <= pageCount; page += 1) {
       doc.setPage(page);
+      doc.setFillColor(247, 248, 250);
+      doc.rect(left, pageHeight - 30, right - left, 24, "F");
       doc.setFont("helvetica", "normal");
       doc.setFontSize(7);
       doc.setTextColor(120, 125, 130);
       const footer = issuedInvoice.footerText || "Thank you for your business!";
       doc.text(doc.splitTextToSize(footer, right - left), pageWidth / 2, pageHeight - 22, { align: "center" });
-      doc.text(`Page ${page} of ${pageCount}`, right, pageHeight - 7, { align: "right" });
+      doc.text(`Page ${page} of ${pageCount}`, right, pageHeight - 8, { align: "right" });
     }
 
     const safeInvoiceNumber = String(issuedInvoice.invoiceNumber).replace(/[^A-Za-z0-9_-]/g, "_");

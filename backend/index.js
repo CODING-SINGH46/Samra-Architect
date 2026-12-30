@@ -31,6 +31,7 @@ const app = getApps().length ? getApps()[0] : initializeApp();
 const db = getFirestore(app);
 const callableOptions = { region: "us-central1", maxInstances: 10 };
 const storageBucketName = defineString("STORAGE_BUCKET_NAME");
+const INVOICE_LOGO_PATH_PATTERN = /^public\/invoice\/([A-Za-z0-9_-]+)\.(jpe?g|png|webp)$/i;
 const ADMIN_BOOKING_STATUSES = Object.freeze([
   "payment_submitted",
   "payment_approved",
@@ -51,6 +52,41 @@ function serializeValue(value) {
     );
   }
   return value;
+}
+
+async function attachInvoiceLogo(invoice) {
+  if (!invoice.logoPath) return invoice;
+  const match = INVOICE_LOGO_PATH_PATTERN.exec(invoice.logoPath);
+  if (!match) {
+    throw new HttpsError("internal", "The saved invoice logo path is invalid.");
+  }
+
+  const extension = match[2].toLowerCase();
+  const contentType = extension === "png"
+    ? "image/png"
+    : extension === "webp"
+      ? "image/webp"
+      : "image/jpeg";
+  const file = getStorage(app).bucket(storageBucketName.value()).file(invoice.logoPath);
+  const [metadata] = await file.getMetadata();
+  const size = Number(metadata.size);
+  if (
+    !Number.isSafeInteger(size) ||
+    size < 1 ||
+    size > 2 * 1024 * 1024 ||
+    metadata.contentType !== contentType
+  ) {
+    throw new HttpsError("internal", "The saved invoice logo has invalid metadata.");
+  }
+  const [bytes] = await file.download();
+  if (bytes.length !== size) {
+    throw new HttpsError("internal", "The saved invoice logo could not be verified.");
+  }
+
+  return {
+    ...invoice,
+    logoDataUrl: `data:${contentType};base64,${bytes.toString("base64")}`
+  };
 }
 
 async function writeAuditLog(actorUid, action, collection, documentId = null, metadata = {}) {
@@ -681,7 +717,7 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
     throw new HttpsError("internal", "The invoice does not match the approved booking payment.");
   }
 
-  return serializeValue(projectCustomerInvoice(
+  return serializeValue(await attachInvoiceLogo(projectCustomerInvoice(
     invoiceSnapshot.id,
     invoice,
     payment,
@@ -690,7 +726,7 @@ export const getInvoiceForCustomer = onCall(callableOptions, async (request) => 
         ? validateInvoiceSettings(invoiceSettingsSnapshot.data()).pdfDownloadsEnabled
         : true
     }
-  ));
+  )));
 });
 
 export const adminGetInvoice = onCall(callableOptions, async (request) => {
@@ -721,11 +757,11 @@ export const adminGetInvoice = onCall(callableOptions, async (request) => {
     throw new HttpsError("internal", "The invoice does not match the approved booking payment.");
   }
 
-  return serializeValue(projectCustomerInvoice(invoiceSnapshot.id, invoice, payment, {
+  return serializeValue(await attachInvoiceLogo(projectCustomerInvoice(invoiceSnapshot.id, invoice, payment, {
     pdfDownloadsEnabled: invoiceSettingsSnapshot.exists
       ? validateInvoiceSettings(invoiceSettingsSnapshot.data()).pdfDownloadsEnabled
       : true
-  }));
+  })));
 });
 
 export const submitPayment = onCall(callableOptions, async (request) => {

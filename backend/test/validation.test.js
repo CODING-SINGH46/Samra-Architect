@@ -89,6 +89,7 @@ test("requires managed image paths and validated public settings", () => {
 
 test("validates invoice settings and limits logo paths to managed invoice images", () => {
   const settings = validateInvoiceSettings({
+    gstEnabled: true,
     legalName: "Samra Architect Pvt Ltd",
     sellerGstin: "08ABCDE1234F1Z5",
     country: "India",
@@ -106,6 +107,21 @@ test("validates invoice settings and limits logo paths to managed invoice images
       ...settings,
       sellerGstin: "not-a-gstin"
     }, { requireSeller: true }),
+    (error) => error instanceof HttpsError && error.code === "invalid-argument"
+  );
+  const noGstin = {
+    gstEnabled: false,
+    legalName: "Samra Architect Pvt Ltd",
+    country: "India",
+    address: "Main Road",
+    city: "Sri Vijaynagar",
+    state: "Rajasthan",
+    postalCode: "335703",
+    invoicePrefix: "INV"
+  };
+  assert.equal(validateInvoiceSettings(noGstin, { requireSeller: true }).sellerGstin, "");
+  assert.throws(
+    () => validateInvoiceSettings({ ...noGstin, gstEnabled: true }, { requireSeller: true }),
     (error) => error instanceof HttpsError && error.code === "invalid-argument"
   );
   assert.throws(

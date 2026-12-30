@@ -130,7 +130,9 @@ export function validateInvoiceSettings(value, { requireSeller = false } = {}) {
     invoicePrefix: { max: 20, required: true }
   };
   for (const [field, options] of Object.entries(textFields)) {
-    const required = requireSeller && options.required;
+    const required = requireSeller &&
+      options.required &&
+      (field !== "sellerGstin" || settings.gstEnabled);
     if (required && data[field] === undefined) invalid(`${field} is required.`);
     const current = data[field] === undefined ? settings[field] : data[field];
     settings[field] = requireString(current, field, {
